@@ -1,0 +1,32 @@
+# Secrets
+.env
+*.key
+*.pem
+
+# MaxMind downloads / generated data
+downloads/
+current/
+work/
+logs/
+archive/
+tmp/
+
+# Generated GeoIP files
+generated/
+base/geoip-base.dat
+
+# Archives and checksums
+*.zip
+*.tar.gz
+*.sha256
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Editor / system
+.DS_Store
+.vscode/
+.idea/

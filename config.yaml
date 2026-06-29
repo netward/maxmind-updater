@@ -1,0 +1,42 @@
+maxmind:
+  database_url: "https://download.maxmind.com/geoip/databases/GeoLite2-ASN-CSV/download?suffix=zip"
+  sha256_url: "https://download.maxmind.com/geoip/databases/GeoLite2-ASN-CSV/download?suffix=zip.sha256"
+
+paths:
+  base_dir: "/opt/maxmind-updater"
+  xray_geoip_path: "/usr/local/share/xray/geoip.dat"
+  xray_service: "xray"
+
+build:
+  preserve_builtin_geoip: true
+  builtin_geoip_path: "/opt/maxmind-updater/base/geoip-base.dat"
+  include_private: true
+
+groups:
+  google:
+    mode: contains
+    names:
+      - "Google"
+
+  apple:
+    mode: contains
+    names:
+      - "Apple"
+
+  cloudflare:
+    mode: contains
+    names:
+      - "Cloudflare"
+
+  microsoft:
+    mode: contains
+    names:
+      - "Microsoft"
+      - "Azure"
+      - "GitHub"
+
+  meta:
+    mode: contains
+    names:
+      - "Meta"
+      - "Facebook"
