@@ -12,16 +12,19 @@
 - config.yaml — группы ASN и пути
 - bin/update-all.sh — полный пайплайн
 
-git clone https://github.com/netward/maxmind-updater.git
+## Установка
+1. Скачивание и установка
+```git clone https://github.com/netward/maxmind-updater.git
 cd maxmind-updater
 
 chmod +x install.sh
 ./install.sh
-
-nano /opt/maxmind-updater/.env
-
+```
+2. Привязка аккаунта MaxMind
+```nano /opt/maxmind-updater/.env```
 исправить:
-MAXMIND_ACCOUNT_ID="..."
+```MAXMIND_ACCOUNT_ID="..."
 MAXMIND_LICENSE_KEY="..."
-
-/opt/maxmind-updater/bin/update-all.sh
+```
+3. Запустить
+```/opt/maxmind-updater/bin/update-all.sh```
