@@ -14,17 +14,22 @@
 
 ## Установка
 1. Скачивание и установка
-```git clone https://github.com/netward/maxmind-updater.git
+```
+git clone https://github.com/netward/maxmind-updater.git
 cd maxmind-updater
-
 chmod +x install.sh
 ./install.sh
 ```
 2. Привязка аккаунта MaxMind
-```nano /opt/maxmind-updater/.env```
+```
+nano /opt/maxmind-updater/.env
+```
 исправить:
-```MAXMIND_ACCOUNT_ID="..."
+```
+MAXMIND_ACCOUNT_ID="..."
 MAXMIND_LICENSE_KEY="..."
 ```
 3. Запустить
-```/opt/maxmind-updater/bin/update-all.sh```
+```
+/opt/maxmind-updater/bin/update-all.sh
+```
