@@ -11,3 +11,17 @@
 - build_geoip_dat.py — собирает geoip.dat
 - config.yaml — группы ASN и пути
 - bin/update-all.sh — полный пайплайн
+
+git clone https://github.com/netward/maxmind-updater.git
+cd maxmind-updater
+
+chmod +x install.sh
+./install.sh
+
+nano /opt/maxmind-updater/.env
+
+исправить:
+MAXMIND_ACCOUNT_ID="..."
+MAXMIND_LICENSE_KEY="..."
+
+/opt/maxmind-updater/bin/update-all.sh
