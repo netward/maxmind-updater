@@ -14,6 +14,7 @@ tmp/
 # Generated GeoIP files
 generated/
 base/geoip-base.dat
+*.dat
 
 # Archives and checksums
 *.zip
