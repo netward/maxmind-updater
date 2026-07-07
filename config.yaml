@@ -4,13 +4,14 @@ maxmind:
 
 paths:
   base_dir: "/opt/maxmind-updater"
-  xray_geoip_path: "/usr/local/share/xray/geoip.dat"
-  xray_service: "xray"
+  output_geoip_path: "/opt/maxmind-updater/geobase/geoip.dat"
 
 build:
   preserve_builtin_geoip: true
   builtin_geoip_path: "/opt/maxmind-updater/base/geoip-base.dat"
   include_private: true
+  write_sha256: true
+  write_version_json: true
 
 groups:
   google:

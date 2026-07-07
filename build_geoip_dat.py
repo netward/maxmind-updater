@@ -3,8 +3,10 @@ import hashlib
 import json
 import shutil
 import subprocess
-import yaml
+from datetime import datetime, timezone
 from pathlib import Path
+
+import yaml
 
 BASE = Path("/opt/maxmind-updater")
 CONFIG = yaml.safe_load((BASE / "config.yaml").read_text(encoding="utf-8"))
@@ -13,10 +15,10 @@ TEXT_DIR = BASE / "generated/text"
 DAT_DIR = BASE / "generated/dat"
 BUILD_CONFIG = BASE / "generated/v2fly-geoip-config.json"
 
-XRAY_GEOIP = Path(CONFIG["paths"]["xray_geoip_path"])
-XRAY_SERVICE = CONFIG["paths"].get("xray_service", "xray")
+OUTPUT_GEOIP = Path(CONFIG["paths"]["output_geoip_path"])
 
 DAT_DIR.mkdir(parents=True, exist_ok=True)
+OUTPUT_GEOIP.parent.mkdir(parents=True, exist_ok=True)
 
 inputs = []
 
@@ -73,27 +75,71 @@ new_geoip = DAT_DIR / "geoip.dat"
 if not new_geoip.exists():
     raise SystemExit("Generated geoip.dat not found")
 
+
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
-need_deploy = True
 
-if XRAY_GEOIP.exists():
-    need_deploy = sha256(new_geoip) != sha256(XRAY_GEOIP)
+new_hash = sha256(new_geoip)
 
-if not need_deploy:
-    print("geoip.dat unchanged, Xray restart not needed")
-    raise SystemExit(0)
+if OUTPUT_GEOIP.exists():
+    current_hash = sha256(OUTPUT_GEOIP)
 
-backup = XRAY_GEOIP.with_suffix(".dat.bak")
+    if current_hash == new_hash:
+        print("geoip.dat unchanged")
 
-if XRAY_GEOIP.exists():
-    shutil.copy2(XRAY_GEOIP, backup)
+        if CONFIG["build"].get("write_sha256", True):
+            sha_file = OUTPUT_GEOIP.with_name("geoip.dat.sha256")
+            sha_file.write_text(new_hash + "\n", encoding="utf-8")
+            sha_file.chmod(0o644)
 
-shutil.copy2(new_geoip, XRAY_GEOIP)
-XRAY_GEOIP.chmod(0o644)
+        if CONFIG["build"].get("write_version_json", True):
+            version_file = OUTPUT_GEOIP.with_name("version.json")
+            version_file.write_text(
+                json.dumps(
+                    {
+                        "file": "geoip.dat",
+                        "sha256": new_hash,
+                        "updated_at": datetime.now(timezone.utc).isoformat()
+                    },
+                    indent=2
+                ) + "\n",
+                encoding="utf-8"
+            )
+            version_file.chmod(0o644)
 
-print(f"Deployed new geoip.dat to {XRAY_GEOIP}")
+        raise SystemExit(0)
 
-subprocess.run(["systemctl", "restart", XRAY_SERVICE], check=True)
-print(f"Restarted {XRAY_SERVICE}")
+backup = OUTPUT_GEOIP.with_suffix(".dat.bak")
+
+if OUTPUT_GEOIP.exists():
+    shutil.copy2(OUTPUT_GEOIP, backup)
+
+tmp_output = OUTPUT_GEOIP.with_suffix(".dat.tmp")
+
+shutil.copy2(new_geoip, tmp_output)
+tmp_output.chmod(0o644)
+tmp_output.replace(OUTPUT_GEOIP)
+
+if CONFIG["build"].get("write_sha256", True):
+    sha_file = OUTPUT_GEOIP.with_name("geoip.dat.sha256")
+    sha_file.write_text(new_hash + "\n", encoding="utf-8")
+    sha_file.chmod(0o644)
+
+if CONFIG["build"].get("write_version_json", True):
+    version_file = OUTPUT_GEOIP.with_name("version.json")
+    version_file.write_text(
+        json.dumps(
+            {
+                "file": "geoip.dat",
+                "sha256": new_hash,
+                "updated_at": datetime.now(timezone.utc).isoformat()
+            },
+            indent=2
+        ) + "\n",
+        encoding="utf-8"
+    )
+    version_file.chmod(0o644)
+
+print(f"Deployed geoip.dat to {OUTPUT_GEOIP}")
+print(f"SHA256: {new_hash}")

@@ -3,7 +3,7 @@ set -euo pipefail
 
 PROJECT_NAME="maxmind-updater"
 INSTALL_DIR="${INSTALL_DIR:-/opt/maxmind-updater}"
-XRAY_GEOIP_PATH="${XRAY_GEOIP_PATH:-/usr/local/share/xray/geoip.dat}"
+GEOBASE_DIR="${GEOBASE_DIR:-$INSTALL_DIR/geobase}"
 XRAY_SERVICE="${XRAY_SERVICE:-xray}"
 TIMER_TIME="${TIMER_TIME:-04:10:00}"
 
@@ -38,8 +38,10 @@ echo "[3/8] Creating install directories"
 
 mkdir -p "$INSTALL_DIR"
 mkdir -p "$INSTALL_DIR"/{bin,work,downloads,current,generated/text,generated/dat,base,logs}
+mkdir -p "$GEOBASE_DIR"
 
 chmod 700 "$INSTALL_DIR"
+chmod 755 "$GEOBASE_DIR"
 
 echo "[4/8] Copying project files"
 
@@ -103,16 +105,26 @@ else
   chmod 600 "$INSTALL_DIR/.env"
 fi
 
-echo "[6/8] Preserving built-in Xray geoip.dat"
+echo "[6/8] Preparing geobase directory"
 
-if [[ -f "$XRAY_GEOIP_PATH" ]]; then
-  cp "$XRAY_GEOIP_PATH" "$INSTALL_DIR/base/geoip-base.dat"
-  chmod 644 "$INSTALL_DIR/base/geoip-base.dat"
-  echo "Saved base geoip.dat to $INSTALL_DIR/base/geoip-base.dat"
-else
-  echo "WARNING: Xray geoip.dat not found at $XRAY_GEOIP_PATH"
-  echo "Custom geoip.dat will be generated without preserving built-in geoip lists"
-fi
+mkdir -p "$GEOBASE_DIR"
+chmod 755 "$GEOBASE_DIR"
+
+cat > "$GEOBASE_DIR/README.txt" <<EOF
+This directory is used by maxmind-updater for storing distributable GeoIP files.
+
+Expected files after update:
+- geoip.dat
+- geoip.dat.sha256
+- version.json
+
+Path:
+$GEOBASE_DIR
+EOF
+
+chmod 644 "$GEOBASE_DIR/README.txt"
+
+echo "Created geobase directory: $GEOBASE_DIR"
 
 echo "[7/8] Installing systemd units"
 
@@ -147,6 +159,10 @@ echo "[8/8] Done"
 
 echo
 echo "Installation complete."
+echo
+echo "Directories:"
+echo "  Install dir: $INSTALL_DIR"
+echo "  Geobase dir: $GEOBASE_DIR"
 echo
 echo "Next steps:"
 echo "1. Edit credentials:"
