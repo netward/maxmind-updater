@@ -107,7 +107,8 @@ if [[ -f "$SCRIPT_DIR/config.yaml" ]]; then
 fi
 
 if [[ -f "$SCRIPT_DIR/.env.example" ]]; then
-  install -m 600 "$SCRIPT_DIR/.env.example" "$INSTALL_DIR/.env.example"
+  copy_text_file ".env.example" "$INSTALL_DIR/.env.example"
+  chmod 600 "$INSTALL_DIR/.env.example"
 fi
 
 echo "[5/8] Creating .env if missing"
