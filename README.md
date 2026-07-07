@@ -20,11 +20,12 @@ cd maxmind-updater
 chmod +x install.sh
 ./install.sh
 ```
+*На этапе установки скрипт создает сервис maxmind-updater.service и таймер maxmind-updater.timer для автоматического обновления geoip.dat
 2. Привязка аккаунта MaxMind
 ```
 nano /opt/maxmind-updater/.env
 ```
-  исправить:
+  Указать ID и LicenseKey MaxMind :
 ```
 MAXMIND_ACCOUNT_ID="..."
 MAXMIND_LICENSE_KEY="..."
