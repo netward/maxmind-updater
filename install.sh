@@ -49,24 +49,44 @@ copy_file() {
   local src="$1"
   local dst="$2"
 
-  if [[ -f "$SCRIPT_DIR/$src" ]]; then
-    install -m 755 "$SCRIPT_DIR/$src" "$dst"
-  else
-    echo "Missing file: $SCRIPT_DIR/$src"
+  local src_path="$SCRIPT_DIR/$src"
+
+  if [[ ! -f "$src_path" ]]; then
+    echo "Missing file: $src_path"
     exit 1
   fi
+
+  mkdir -p "$(dirname "$dst")"
+
+  if [[ "$(realpath "$src_path")" == "$(realpath -m "$dst")" ]]; then
+    echo "Skipping copy, source and destination are the same: $dst"
+    chmod 755 "$dst"
+    return 0
+  fi
+
+  install -m 755 "$src_path" "$dst"
 }
 
 copy_text_file() {
   local src="$1"
   local dst="$2"
 
-  if [[ -f "$SCRIPT_DIR/$src" ]]; then
-    install -m 644 "$SCRIPT_DIR/$src" "$dst"
-  else
-    echo "Missing file: $SCRIPT_DIR/$src"
+  local src_path="$SCRIPT_DIR/$src"
+
+  if [[ ! -f "$src_path" ]]; then
+    echo "Missing file: $src_path"
     exit 1
   fi
+
+  mkdir -p "$(dirname "$dst")"
+
+  if [[ "$(realpath "$src_path")" == "$(realpath -m "$dst")" ]]; then
+    echo "Skipping copy, source and destination are the same: $dst"
+    chmod 644 "$dst"
+    return 0
+  fi
+
+  install -m 644 "$src_path" "$dst"
 }
 
 copy_file "downloader.py" "$INSTALL_DIR/downloader.py"
