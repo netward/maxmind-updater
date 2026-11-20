@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Install source code + systemd units without running the updater.
-# Deliberately supports only the existing absolute paths used in Python scripts.
+# Updating an existing directory must NOT reset Nginx traversal ACL.
 if (( EUID != 0 )); then
   echo "Run as root: sudo bash deploy/install-server.sh" >&2
   exit 1
@@ -13,7 +12,8 @@ REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 SOURCE="$REPO_ROOT/server"
 DEST="/opt/maxmind-updater"
 
-for file in downloader.py verify.py extract.py generate_asn_groups.py build_geoip_dat.py config.yaml bin/update-all.sh .env.example; do
+for file in downloader.py verify.py extract.py generate_asn_groups.py \
+            build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py config.yaml bin/update-all.sh .env.example; do
   if [[ ! -f "$SOURCE/$file" ]]; then
     echo "Missing source file: $SOURCE/$file" >&2
     exit 1
@@ -27,22 +27,33 @@ fi
 
 echo '[1/5] Installing dependencies'
 apt-get update
-apt-get install -y python3 python3-yaml unzip curl git golang-go ca-certificates
+apt-get install -y python3 python3-yaml unzip curl git golang-go ca-certificates util-linux
 
-# The builder explicitly invokes /usr/local/bin/geoip, not PATH lookup.
 if [[ ! -x /usr/local/bin/geoip ]]; then
-  echo 'Installing github.com/v2fly/geoip@latest (un-pinned, kept from existing project)'
+  echo 'Installing github.com/v2fly/geoip@latest (existing unpinned dependency)'
   GOBIN=/usr/local/bin go install -v github.com/v2fly/geoip@latest
 fi
 
 echo '[2/5] Creating runtime directories'
-install -d -m 0700 "$DEST"
+if [[ ! -d "$DEST" ]]; then
+  install -d -m 0700 "$DEST"
+else
+  echo "Preserving access mode and ACL of existing $DEST"
+fi
 install -d -m 0755 "$DEST/bin"
-install -d -m 0700 "$DEST/work" "$DEST/downloads" "$DEST/current"   "$DEST/generated" "$DEST/generated/text" "$DEST/generated/dat"   "$DEST/base" "$DEST/logs"
-install -d -m 0755 "$DEST/geobase"
+# These are internal directories, NOT served by Nginx.
+install -d -m 0700 "$DEST/work" "$DEST/downloads" "$DEST/current" \
+  "$DEST/generated" "$DEST/generated/text" "$DEST/generated/dat" "$DEST/base" "$DEST/logs"
+# Nginx needs to traverse and read public release files; preserve its ACL.
+if [[ ! -d "$DEST/geobase" ]]; then
+  install -d -m 0755 "$DEST/geobase"
+else
+  echo "Preserving access mode and ACL of existing $DEST/geobase"
+fi
 
 echo '[3/5] Installing application files'
-for file in downloader.py verify.py extract.py generate_asn_groups.py build_geoip_dat.py; do
+for file in downloader.py verify.py extract.py generate_asn_groups.py \
+            build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py; do
   install -m 0755 "$SOURCE/$file" "$DEST/$file"
 done
 install -m 0755 "$SOURCE/bin/update-all.sh" "$DEST/bin/update-all.sh"
@@ -54,7 +65,6 @@ if [[ ! -f "$DEST/config.yaml" ]]; then
 else
   echo "Preserved existing $DEST/config.yaml"
 fi
-
 if [[ ! -f "$DEST/.env" ]]; then
   install -m 0600 "$SOURCE/.env.example" "$DEST/.env"
   echo "Created $DEST/.env — set MaxMind credentials"
@@ -64,13 +74,15 @@ fi
 chmod 0600 "$DEST/.env"
 
 echo '[4/5] Installing systemd units'
-install -m 0644 "$SCRIPT_DIR/systemd/maxmind-updater.service" /etc/systemd/system/maxmind-updater.service
-install -m 0644 "$SCRIPT_DIR/systemd/maxmind-updater.timer" /etc/systemd/system/maxmind-updater.timer
+install -m 0644 "$SCRIPT_DIR/systemd/maxmind-updater.service" \
+  /etc/systemd/system/maxmind-updater.service
+install -m 0644 "$SCRIPT_DIR/systemd/maxmind-updater.timer" \
+  /etc/systemd/system/maxmind-updater.timer
 systemctl daemon-reload
 
 echo '[5/5] Done'
 echo 'Application: /opt/maxmind-updater'
-echo 'Configure: /opt/maxmind-updater/.env, /opt/maxmind-updater/config.yaml'
-echo 'Run once: systemctl start maxmind-updater.service'
-echo 'After successful testing: systemctl enable --now maxmind-updater.timer'
-echo 'Timer is not enabled automatically on first install.'
+echo 'Country categories are built from MaxMind Country CSV by default.'
+echo 'The installer preserves existing publication-directory ACL.'
+echo 'Configure and test: systemctl start maxmind-updater.service'
+echo 'Enable timer after success: systemctl enable --now maxmind-updater.timer'

@@ -4,7 +4,7 @@
 
 Установка, обновление и удаление каждой роли по `curl` без `git clone` описаны в **[management.md](management.md)**. Ниже показан вариант установки из локального checkout и настройка рабочих служб.
 
-## 1. Сервер формирования GeoIP
+## 1. Сервер формирования GeoIP из MaxMind Country + ASN
 
 ```bash
 sudo apt-get update
@@ -40,7 +40,7 @@ systemctl list-timers --all | grep maxmind-updater
 
 При повторной установке не перезаписываются `config.yaml` и `.env`, а готовые базы сохраняются. Скрипт обновляет исходники и unit-файлы; уже включённые таймеры остаются включёнными.
 
-**Важно:** в `config.yaml` стоит `preserve_builtin_geoip: true`, но исходный файл `/opt/maxmind-updater/base/geoip-base.dat` **не поставляется**. Без него собираются только собственные группы и PRIVATE; это известная проблема, а не ошибка установки.
+**Важно:** начиная с серверного P0, база стран формируется из официальной GeoLite2 Country CSV совместно с ASN CSV. В новом `config.yaml` используется `build.country_source: maxmind`. Уже установленный старый конфиг с `preserve_builtin_geoip: true` тоже будет интерпретирован как MaxMind Country; рекомендуется явно перейти на `country_source: maxmind`. Подробнее: [server-p0.md](server-p0.md).
 
 ## 2. HTTPS-публикация через Nginx
 
@@ -126,4 +126,4 @@ sudo journalctl -u maxmind-updater.service -n 100 --no-pager
 sudo journalctl -u mmu-client.service -n 100 --no-pager
 ```
 
-Если клиент сообщает `SHA256 mismatch`, сравните два скачанных файла и дату публикации. Если сервер пишет `builtin geoip.dat not found`, проверьте настройки `preserve_builtin_geoip` и наличие файла, не отключая проверки вслепую. Не публикуйте клиентские `.env` в issue или логи.
+Если клиент сообщает `SHA256 mismatch`, сравните два скачанных файла и дату публикации. Если сервер пишет `Country CSV required but missing`, проверьте MaxMind Account ID/License Key, доступ к GeoLite2 Country CSV и последний успешный запуск загрузки/распаковки. База не публикуется при неполных данных. Не публикуйте клиентские `.env` в issue или логи.

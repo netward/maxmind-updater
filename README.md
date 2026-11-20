@@ -1,8 +1,8 @@
 # MaxMind Updater
 
-Централизованное формирование собственного `geoip.dat` на основе MaxMind GeoLite2 ASN CSV с доставкой на VPS, где работают Xray и/или Hysteria 2.
+Централизованное формирование собственного полного `geoip.dat` на основе MaxMind GeoLite2 Country и ASN CSV с доставкой на VPS, где работают Xray и/или Hysteria 2.
 
-Репозиторий объединяет **существующие рабочие реализации** сервера и клиента. Первый этап — единая структура, установщики, systemd и документация **без изменения логики обновления**.
+Репозиторий объединяет **существующие рабочие реализации** сервера и клиента. После объединения реализован клиентский P0 (атомарная замена и rollback), серверный P0 разрабатывается с валидацией и версионированными релизами.
 
 ## Компоненты
 
@@ -17,7 +17,7 @@
 
 ### Последовательность
 
-`MaxMind ASN CSV` → `server` (04:10) → `geoip.dat` + SHA256 → `Nginx HTTPS / Basic Auth` → `client` (04:40) → `Xray / Hysteria`.
+`MaxMind Country CSV + ASN CSV` → `server` (04:10) → `geoip.dat` + SHA256 → `Nginx HTTPS / Basic Auth` → `client` (04:40) → `Xray / Hysteria`.
 
 ## Управление через URL (install / update / remove)
 
@@ -75,8 +75,11 @@ sudo systemctl enable --now mmu-client.timer
 - [Архитектура и назначение файлов](docs/architecture.md)
 - [Управление install / update / remove](docs/management.md)
 - [Подробное развёртывание](docs/deployment.md)
+- [Серверный P0: сборка, валидация и безопасная публикация](docs/server-p0.md)
 - [Известные проблемы и план исправлений](docs/known-issues.md)
 
 **Безопасность:** реальные `.env`, ключи MaxMind, пароли публикации, скачанные CSV и сгенерированные DAT не включены. Настоящие значения сохраняйте только на целевых серверах, с правами `0600`.
 
-**Ограничение:** стандартный GeoIP-файл `base/geoip-base.dat` в дистрибутив не входит; при его отсутствии готовая сборка не содержит стандартных страновых категорий. Исправление запланировано на следующем этапе.
+**Новый серверный P0:** полная база формируется непосредственно из официальных **GeoLite2 Country CSV + ASN CSV** MaxMind. Сторонний `geoip-base.dat` больше не нужен в режиме `build.country_source: maxmind`. Подробности: [server-p0.md](docs/server-p0.md). Старые клиентские URL пока не являются атомарной парой.
+
+This product includes GeoLite Data created by MaxMind, available from https://www.maxmind.com.
