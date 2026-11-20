@@ -24,7 +24,7 @@ fi
 
 echo '[1/4] Installing dependencies'
 apt-get update
-apt-get install -y bash curl ca-certificates coreutils
+apt-get install -y bash curl ca-certificates coreutils util-linux
 
 echo '[2/4] Installing application files'
 install -d -m 0700 "$DEST"
