@@ -125,7 +125,7 @@ def validate_build(dat: Path, config: dict, report_path: Path,
     if build.get("include_private", True):
         expected.add("private")
     # A requested complete base must contain basic country categories.
-    if build.get("preserve_builtin_geoip", True):
+    if build.get("country_source", "maxmind" if build.get("preserve_builtin_geoip", True) else "none") != "none":
         expected.update({"us", "cn"})
     expected.update(str(tag).lower() for tag in build.get("required_geoip_tags", []))
     min_size = int(build.get("min_geoip_bytes", 1))

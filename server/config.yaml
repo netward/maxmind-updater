@@ -1,13 +1,17 @@
 maxmind:
   database_url: "https://download.maxmind.com/geoip/databases/GeoLite2-ASN-CSV/download?suffix=zip"
   sha256_url: "https://download.maxmind.com/geoip/databases/GeoLite2-ASN-CSV/download?suffix=zip.sha256"
+  country_database_url: "https://download.maxmind.com/geoip/databases/GeoLite2-Country-CSV/download?suffix=zip"
+  country_sha256_url: "https://download.maxmind.com/geoip/databases/GeoLite2-Country-CSV/download?suffix=zip.sha256"
 
 paths:
   base_dir: "/opt/maxmind-updater"
   output_geoip_path: "/opt/maxmind-updater/geobase/geoip.dat"
 
 build:
-  preserve_builtin_geoip: true
+  # maxmind: build ISO country tags from GeoLite2 Country CSV.
+  # builtin: import an externally supplied full DAT; none: ASN-only.
+  country_source: maxmind
   builtin_geoip_path: "/opt/maxmind-updater/base/geoip-base.dat"
   include_private: true
   write_sha256: true

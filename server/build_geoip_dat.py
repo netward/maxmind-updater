@@ -7,6 +7,7 @@ from pathlib import Path
 import yaml
 
 from geobase_release import publish, ReleaseError
+from build_inputs import build_inputs
 
 BASE = Path("/opt/maxmind-updater")
 CONFIG = yaml.safe_load((BASE / "config.yaml").read_text(encoding="utf-8"))
@@ -18,30 +19,11 @@ OUTPUT_GEOIP = Path(CONFIG["paths"]["output_geoip_path"])
 DAT_DIR.mkdir(parents=True, exist_ok=True)
 OUTPUT_GEOIP.parent.mkdir(parents=True, exist_ok=True)
 
-inputs = []
-build = CONFIG.get("build", {})
-if build.get("preserve_builtin_geoip", True):
-    builtin = Path(build["builtin_geoip_path"])
-    if not builtin.is_file() or builtin.stat().st_size == 0:
-        raise SystemExit(
-            f"Missing required builtin GeoIP: {builtin}. "
-            "Supply a compatible full GeoIP DAT, or explicitly set "
-            "build.preserve_builtin_geoip: false for custom ASN-only output."
-        )
-    inputs.append({
-        "type": "v2rayGeoIPDat",
-        "action": "add",
-        "args": {"uri": str(builtin)},
-    })
+try:
+    inputs = build_inputs(CONFIG, BASE)
+except ValueError as exc:
+    raise SystemExit(f"GeoIP input validation failed: {exc}") from exc
 
-if build.get("include_private", True):
-    inputs.append({"type": "private", "action": "add"})
-
-inputs.append({
-    "type": "text",
-    "action": "add",
-    "args": {"inputDir": str(TEXT_DIR)},
-})
 BUILD_CONFIG.write_text(json.dumps({
     "input": inputs,
     "output": [{
