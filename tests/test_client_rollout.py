@@ -1,0 +1,161 @@
+"""Offline smoke tests for the transactional client rollout."""
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).resolve().parents[1] / "client/pull-geobase.sh"
+
+
+class ClientRolloutTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.dat = self.root / "remote.dat"
+        self.dat.write_bytes(b"new-geodata")
+        self.sha = self.root / "remote.sha256"
+        self.sha.write_text(hashlib.sha256(self.dat.read_bytes()).hexdigest() + "\n")
+        self.xray = self.root / "xray/geoip.dat"
+        self.hysteria = self.root / "hysteria/geoip.dat"
+        self.config = self.root / "config.env"
+        self.lock = self.root / "lock"
+        self.log = self.root / "systemctl.log"
+        self.fake("curl", """#!/usr/bin/env bash
+set -euo pipefail
+while (( $# > 0 )); do
+  case "$1" in
+    --output) output="$2"; shift 2;;
+    --config|--retry|--connect-timeout|--max-time) shift 2;;
+    *) url="$1"; shift;;
+  esac
+done
+case "$url" in
+  */geoip.dat) cp "$TEST_REMOTE_DAT" "$output";;
+  */geoip.dat.sha256) cp "$TEST_REMOTE_SHA" "$output";;
+  *) exit 55;;
+esac
+""")
+        self.fake("systemctl", """#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >> "$TEST_SYSTEMCTL_LOG"
+if [[ "$1" == restart && "${TEST_FAIL_SERVICE:-}" == "$2" ]]; then exit 1; fi
+""")
+        self.configure()
+
+    def fake(self, name, content):
+        path = self.bin / name
+        path.write_text(content)
+        path.chmod(0o755)
+
+    def configure(self, shared=False, xray=True, hysteria=True, extra=""):
+        target = self.xray if shared else self.hysteria
+        self.config.write_text(
+            'GEODATA_URL="https://example.test"\n'
+            'GEODATA_USER="test"\nGEODATA_PASS="secret"\n'
+            f'XRAY_GEOIP_PATH="{self.xray}"\nXRAY_SERVICE="xray"\n'
+            f'RESTART_XRAY="{str(xray).lower()}"\n'
+            f'HYSTERIA_GEOIP_PATH="{target}"\nHYSTERIA_SERVICE="hysteria-server"\n'
+            f'RESTART_HYSTERIA="{str(hysteria).lower()}"\n' + extra
+        )
+
+    def run_client(self, env_override=None):
+        env = dict(os.environ)
+        env.update(PATH=f"{self.bin}:{os.environ['PATH']}", MMU_CONFIG_FILE=str(self.config),
+                   MMU_LOCK_FILE=str(self.lock), TEST_REMOTE_DAT=str(self.dat),
+                   TEST_REMOTE_SHA=str(self.sha), TEST_SYSTEMCTL_LOG=str(self.log))
+        env.update(env_override or {})
+        return subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True,
+                              text=True, timeout=10)
+
+    def logged(self):
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def test_shared_geoip_restarts_both(self):
+        self.configure(shared=True)
+        self.xray.parent.mkdir()
+        self.xray.write_bytes(b"old")
+        result = self.run_client()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.xray.read_bytes(), b"new-geodata")
+        self.assertEqual(self.xray.with_suffix(".dat.bak").read_bytes(), b"old")
+        self.assertEqual(self.logged(), ["restart xray", "is-active --quiet xray",
+                                         "restart hysteria-server",
+                                         "is-active --quiet hysteria-server"])
+
+    def test_unchanged_causes_no_restarts(self):
+        self.configure(shared=True)
+        self.xray.parent.mkdir()
+        self.xray.write_bytes(b"new-geodata")
+        result = self.run_client()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.logged(), [])
+
+    def test_restart_failure_rolls_back_both_files(self):
+        self.configure()
+        for target, content in [(self.xray, b"old-x"), (self.hysteria, b"old-h")]:
+            target.parent.mkdir()
+            target.write_bytes(content)
+        result = self.run_client({"TEST_FAIL_SERVICE": "hysteria-server"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.xray.read_bytes(), b"old-x")
+        self.assertEqual(self.hysteria.read_bytes(), b"old-h")
+        self.assertIn("rolling back", result.stderr)
+
+    def test_checksum_failure_does_not_modify_geoip(self):
+        self.sha.write_text("0" * 64 + "\n")
+        self.xray.parent.mkdir()
+        self.xray.write_bytes(b"old-x")
+        result = self.run_client()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.xray.read_bytes(), b"old-x")
+        self.assertEqual(self.logged(), [])
+
+    def test_separate_destinations_both_update(self):
+        result = self.run_client()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.xray.read_bytes(), b"new-geodata")
+        self.assertEqual(self.hysteria.read_bytes(), b"new-geodata")
+
+    def test_install_without_restart(self):
+        self.configure(xray=False, hysteria=False, extra='INSTALL_XRAY="true"\n')
+        result = self.run_client()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.xray.read_bytes(), b"new-geodata")
+        self.assertFalse(self.hysteria.exists())
+        self.assertEqual(self.logged(), [])
+
+    def test_concurrent_execution_rejected(self):
+        with self.lock.open("w") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = self.run_client()
+        self.assertEqual(result.returncode, 75)
+        self.assertEqual(self.logged(), [])
+
+    def test_symlink_destination_rejected(self):
+        self.configure(shared=True)
+        self.xray.parent.mkdir()
+        original = self.root / "original.dat"
+        original.write_bytes(b"old")
+        self.xray.symlink_to(original)
+        result = self.run_client()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(original.read_bytes(), b"old")
+
+    def test_http_endpoint_rejected(self):
+        self.config.write_text(self.config.read_text().replace("https://", "http://"))
+        result = self.run_client()
+        self.assertEqual(result.returncode, 2)
+
+    def test_no_destinations_rejected(self):
+        self.configure(xray=False, hysteria=False)
+        self.assertEqual(self.run_client().returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
