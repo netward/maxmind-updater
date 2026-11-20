@@ -1,0 +1,8 @@
+[Unit]
+Description=Pull custom geoip.dat from master geobase server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/mmu-client/pull-geobase.sh

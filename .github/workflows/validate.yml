@@ -1,0 +1,16 @@
+name: validate
+on:
+  push:
+  pull_request:
+jobs:
+  static-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bash syntax
+        run: |
+          bash -n server/bin/update-all.sh client/pull-geobase.sh deploy/install-server.sh deploy/install-client.sh deploy/server.sh deploy/client.sh scripts/apply-to-checkout.sh
+      - name: Python syntax
+        run: python3 -m compileall -q server
+      - name: Layout and secrets checks
+        run: python3 -m unittest discover -s tests -v

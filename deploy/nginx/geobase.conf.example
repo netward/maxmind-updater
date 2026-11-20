@@ -1,0 +1,24 @@
+# Example only: replace domain and TLS certificate paths before enabling.
+# HTTPS must be configured first. Do not serve Basic Auth over plain HTTP.
+server {
+    listen 443 ssl;
+    server_name geodata.example.com;
+    ssl_certificate /etc/letsencrypt/live/geodata.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/geodata.example.com/privkey.pem;
+
+    auth_basic "MaxMind GeoIP Distribution";
+    auth_basic_user_file /etc/nginx/mmu.htpasswd;
+
+    location = /geoip.dat {
+        alias /opt/maxmind-updater/geobase/geoip.dat;
+    }
+    location = /geoip.dat.sha256 {
+        alias /opt/maxmind-updater/geobase/geoip.dat.sha256;
+    }
+    location = /version.json {
+        alias /opt/maxmind-updater/geobase/version.json;
+    }
+    location / {
+        return 404;
+    }
+}

@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Install source code + systemd units without running the updater.
+# Deliberately supports only the existing absolute paths used in Python scripts.
+if (( EUID != 0 )); then
+  echo "Run as root: sudo bash deploy/install-server.sh" >&2
+  exit 1
+fi
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+SOURCE="$REPO_ROOT/server"
+DEST="/opt/maxmind-updater"
+
+for file in downloader.py verify.py extract.py generate_asn_groups.py build_geoip_dat.py config.yaml bin/update-all.sh .env.example; do
+  if [[ ! -f "$SOURCE/$file" ]]; then
+    echo "Missing source file: $SOURCE/$file" >&2
+    exit 1
+  fi
+done
+
+if ! command -v apt-get >/dev/null 2>&1; then
+  echo "This installer supports Ubuntu/Debian (apt-get) only" >&2
+  exit 1
+fi
+
+echo '[1/5] Installing dependencies'
+apt-get update
+apt-get install -y python3 python3-yaml unzip curl git golang-go ca-certificates
+
+# The builder explicitly invokes /usr/local/bin/geoip, not PATH lookup.
+if [[ ! -x /usr/local/bin/geoip ]]; then
+  echo 'Installing github.com/v2fly/geoip@latest (un-pinned, kept from existing project)'
+  GOBIN=/usr/local/bin go install -v github.com/v2fly/geoip@latest
+fi
+
+echo '[2/5] Creating runtime directories'
+install -d -m 0700 "$DEST"
+install -d -m 0755 "$DEST/bin"
+install -d -m 0700 "$DEST/work" "$DEST/downloads" "$DEST/current"   "$DEST/generated" "$DEST/generated/text" "$DEST/generated/dat"   "$DEST/base" "$DEST/logs"
+install -d -m 0755 "$DEST/geobase"
+
+echo '[3/5] Installing application files'
+for file in downloader.py verify.py extract.py generate_asn_groups.py build_geoip_dat.py; do
+  install -m 0755 "$SOURCE/$file" "$DEST/$file"
+done
+install -m 0755 "$SOURCE/bin/update-all.sh" "$DEST/bin/update-all.sh"
+install -m 0644 "$SOURCE/.env.example" "$DEST/.env.example"
+
+if [[ ! -f "$DEST/config.yaml" ]]; then
+  install -m 0644 "$SOURCE/config.yaml" "$DEST/config.yaml"
+  echo "Created $DEST/config.yaml"
+else
+  echo "Preserved existing $DEST/config.yaml"
+fi
+
+if [[ ! -f "$DEST/.env" ]]; then
+  install -m 0600 "$SOURCE/.env.example" "$DEST/.env"
+  echo "Created $DEST/.env — set MaxMind credentials"
+else
+  echo "Preserved existing $DEST/.env"
+fi
+chmod 0600 "$DEST/.env"
+
+echo '[4/5] Installing systemd units'
+install -m 0644 "$SCRIPT_DIR/systemd/maxmind-updater.service" /etc/systemd/system/maxmind-updater.service
+install -m 0644 "$SCRIPT_DIR/systemd/maxmind-updater.timer" /etc/systemd/system/maxmind-updater.timer
+systemctl daemon-reload
+
+echo '[5/5] Done'
+echo 'Application: /opt/maxmind-updater'
+echo 'Configure: /opt/maxmind-updater/.env, /opt/maxmind-updater/config.yaml'
+echo 'Run once: systemctl start maxmind-updater.service'
+echo 'After successful testing: systemctl enable --now maxmind-updater.timer'
+echo 'Timer is not enabled automatically on first install.'

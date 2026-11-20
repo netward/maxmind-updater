@@ -1,0 +1,9 @@
+[Unit]
+Description=Update MaxMind GeoLite2 ASN CSV and rebuild custom geoip.dat
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/maxmind-updater
+ExecStart=/opt/maxmind-updater/bin/update-all.sh

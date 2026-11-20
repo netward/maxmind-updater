@@ -1,0 +1,39 @@
+# Local secrets — never commit real environment files
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.htpasswd
+
+# MaxMind database files and working directories
+**/downloads/
+**/work/
+**/current/
+**/generated/
+**/geobase/
+**/logs/
+**/archive/
+**/tmp/
+**/base/geoip-base.dat
+*.dat
+*.dat.bak
+*.dat.tmp
+*.zip
+*.tar.gz
+*.sha256
+
+# Python / editor
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+.DS_Store
+.vscode/
+.idea/
