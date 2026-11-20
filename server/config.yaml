@@ -12,6 +12,11 @@ build:
   include_private: true
   write_sha256: true
   write_version_json: true
+  # P0: a missing builtin base is now a hard failure when preservation is enabled.
+  # The full GeoIP must contain us and cn; add extra tags if needed.
+  required_geoip_tags: []
+  max_group_drop_percent: 85
+  min_geoip_bytes: 1024
 
 groups:
   google:
