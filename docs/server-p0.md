@@ -52,7 +52,7 @@ with country, ipv4, ipv6 paths; then private, then text ASN groups. It
 rejects ASN names colliding with country-code tags.
 
 The next publication stage validates protobuf structure, SHA256, minimum
-sizes, requested ASN categories, US/CN tags when country_source != none, and
+sizes, requested ASN categories, US/CN tags and at least 180 two-letter country tags when country_source != none, and
 ASN report regressions. It keeps the immutable release flow from PR #2.
 
 ## Validation before deploying to orchestrator

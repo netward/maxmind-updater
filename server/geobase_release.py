@@ -131,6 +131,18 @@ def validate_build(dat: Path, config: dict, report_path: Path,
     min_size = int(build.get("min_geoip_bytes", 1))
     if dat.stat().st_size < min_size:
         raise ReleaseError(f"Generated GeoIP DAT is smaller than {min_size} bytes")
+    country_mode = build.get(
+        "country_source",
+        "maxmind" if build.get("preserve_builtin_geoip", True) else "none",
+    )
+    if country_mode != "none":
+        min_countries = int(build.get("min_country_tags", 180))
+        present = sum(1 for code in dat_groups if re.fullmatch(r"[a-z]{2}", code))
+        if present < min_countries:
+            raise ReleaseError(
+                f"Only {present} country tags in GeoIP DAT "
+                f"(minimum required: {min_countries})"
+            )
     missing = expected - dat_groups.keys()
     if missing:
         raise ReleaseError("Missing GeoIP tags: " + ", ".join(sorted(missing)))

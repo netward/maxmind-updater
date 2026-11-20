@@ -120,6 +120,15 @@ class ServerReleaseTests(unittest.TestCase):
         publish(self.dat, self.output, self.config, self.report)
         self.assertEqual(self.output.with_name("geoip.dat.bak").read_bytes(), old)
 
+    def test_full_country_mode_requires_substantial_country_coverage(self):
+        self.config["build"]["country_source"] = "maxmind"
+        self.dat.write_bytes(
+            group("us") + group("cn") +
+            group("google") + group("private", b"\x0a\x00\x00\x00", 8)
+        )
+        with self.assertRaisesRegex(ReleaseError, "country tags"):
+            publish(self.dat, self.output, self.config, self.report)
+
     def test_missing_required_country_blocks_publish(self):
         self.config["build"]["required_geoip_tags"] = ["us"]
         with self.assertRaisesRegex(ReleaseError, "us"):
