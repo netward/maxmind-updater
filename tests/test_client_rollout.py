@@ -72,7 +72,7 @@ if [[ "$1" == restart && "${TEST_FAIL_SERVICE:-}" == "$2" ]]; then exit 1; fi
         self.manifest.write_text(json.dumps(manifest), encoding="utf-8")
 
     def manifest_config(self, shared=True):
-        self.configure(shared=shared, extra='GEODATA_MODE="manifest"\\n')
+        self.configure(shared=shared, extra='GEODATA_MODE="manifest"\n')
 
     def fake(self, name, content):
         path = self.bin / name
@@ -283,7 +283,7 @@ if [[ "$1" == restart && "${TEST_FAIL_SERVICE:-}" == "$2" ]]; then exit 1; fi
                          self.curl_log.read_text())
 
     def test_unknown_geodata_mode_rejected(self):
-        self.configure(extra='GEODATA_MODE="unknown"\\n')
+        self.configure(extra='GEODATA_MODE="unknown"\n')
         self.assertEqual(self.run_client().returncode, 2)
 
     def test_no_destinations_rejected(self):
