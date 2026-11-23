@@ -35,7 +35,7 @@ set -euo pipefail
 while (( $# > 0 )); do
   case "$1" in
     --output) output="$2"; shift 2;;
-    --config|--retry|--connect-timeout|--max-time|--proto|--proto-redir) shift 2;;
+    --config|--retry|--connect-timeout|--max-time|--max-filesize|--proto|--proto-redir) shift 2;;
     *) url="$1"; shift;;
   esac
 done
@@ -191,7 +191,11 @@ if [[ "$1" == restart && "${TEST_FAIL_SERVICE:-}" == "$2" ]]; then exit 1; fi
         urls = self.curl_log.read_text().splitlines()
         self.assertEqual(len(urls), 3)
         self.assertTrue(urls[0].endswith("/latest.json"))
-        self.assertTrue(all("/releases/" in url for url in urls[1:]))
+        checksum = hashlib.sha256(self.dat.read_bytes()).hexdigest()
+        self.assertEqual(urls[1:], [
+            f"https://example.test/releases/{checksum}/geoip.dat",
+            f"https://example.test/releases/{checksum}/geoip.dat.sha256",
+        ])
 
     def test_manifest_no_restart_when_unchanged(self):
         self.manifest_config()
@@ -231,6 +235,26 @@ if [[ "$1" == restart && "${TEST_FAIL_SERVICE:-}" == "$2" ]]; then exit 1; fi
         result = self.run_client()
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(self.xray.exists())
+
+    def test_manifest_restart_failure_preserves_old_bases(self):
+        self.manifest_config(shared=False)
+        self.xray.parent.mkdir()
+        self.hysteria.parent.mkdir()
+        self.xray.write_bytes(b"old-x")
+        self.hysteria.write_bytes(b"old-h")
+        result = self.run_client({"TEST_FAIL_SERVICE": "hysteria-server"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("rolling back", result.stderr)
+        self.assertEqual(self.xray.read_bytes(), b"old-x")
+        self.assertEqual(self.hysteria.read_bytes(), b"old-h")
+
+    def test_manifest_unsupported_schema_fails_closed(self):
+        self.manifest_config()
+        self.make_manifest(schema_version=2)
+        result = self.run_client()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("schema_version", result.stderr)
+        self.assertEqual(self.logged(), [])
 
     def test_manifest_rejects_wrong_size(self):
         self.manifest_config()

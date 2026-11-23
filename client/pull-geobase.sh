@@ -159,7 +159,7 @@ fetch() {
   local url="$1" output="$2"
   curl --fail --silent --show-error --location \
     --proto '=https' --proto-redir '=https' \
-    --retry 3 --connect-timeout 15 --max-time 120 \
+    --retry 3 --connect-timeout 15 --max-time 120 --max-filesize 536870912 \
     --config "$AUTH_CONFIG" --output "$output" "$url"
 }
 BASE_URL="${GEODATA_URL%/}"
