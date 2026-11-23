@@ -42,7 +42,7 @@ else
   SERVICE='mmu-client.service'
   TIMER='mmu-client.timer'
   INSTALLER='install-client.sh'
-  PROGRAM_FILES=('pull-geobase.sh' '.env.example')
+  PROGRAM_FILES=('pull-geobase.sh' 'resolve_manifest.py' '.env.example')
 fi
 UNIT_DIR='/etc/systemd/system'
 

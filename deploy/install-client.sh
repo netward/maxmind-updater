@@ -11,7 +11,7 @@ REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 SOURCE="$REPO_ROOT/client"
 DEST="/opt/mmu-client"
 
-for file in pull-geobase.sh .env.example; do
+for file in pull-geobase.sh resolve_manifest.py .env.example; do
   if [[ ! -f "$SOURCE/$file" ]]; then
     echo "Missing source file: $SOURCE/$file" >&2
     exit 1
@@ -24,11 +24,12 @@ fi
 
 echo '[1/4] Installing dependencies'
 apt-get update
-apt-get install -y bash curl ca-certificates coreutils util-linux
+apt-get install -y bash curl ca-certificates coreutils util-linux python3
 
 echo '[2/4] Installing application files'
 install -d -m 0700 "$DEST"
 install -m 0755 "$SOURCE/pull-geobase.sh" "$DEST/pull-geobase.sh"
+install -m 0644 "$SOURCE/resolve_manifest.py" "$DEST/resolve_manifest.py"
 install -m 0644 "$SOURCE/.env.example" "$DEST/.env.example"
 if [[ ! -f "$DEST/.env" ]]; then
   install -m 0600 "$SOURCE/.env.example" "$DEST/.env"
