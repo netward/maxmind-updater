@@ -76,6 +76,7 @@ sudo systemctl enable --now mmu-client.timer
 - [Управление install / update / remove](docs/management.md)
 - [Подробное развёртывание](docs/deployment.md)
 - [Серверный P0: сборка, валидация и безопасная публикация](docs/server-p0.md)
+- [Клиентский P0: immutable release через latest.json](docs/manifest-rollout.md)
 - [Известные проблемы и план исправлений](docs/known-issues.md)
 
 **Безопасность:** реальные `.env`, ключи MaxMind, пароли публикации, скачанные CSV и сгенерированные DAT не включены. Настоящие значения сохраняйте только на целевых серверах, с правами `0600`.

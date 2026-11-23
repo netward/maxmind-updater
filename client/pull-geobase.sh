@@ -19,6 +19,13 @@ if [[ "$GEODATA_URL" != https://* ]]; then
   echo "GEODATA_URL must use HTTPS" >&2
   exit 2
 fi
+# Legacy mode preserves existing deployments until the Nginx manifest routes
+# are explicitly configured. Manifest mode NEVER silently downgrades to legacy.
+GEODATA_MODE="${GEODATA_MODE:-legacy}"
+case "$GEODATA_MODE" in
+  legacy|manifest) ;;
+  *) echo "GEODATA_MODE must be 'legacy' or 'manifest'" >&2; exit 2 ;;
+esac
 
 # On pre-P0 clients RESTART_* also selected whether to install the file.
 # Explicit INSTALL_* options now let operators install without restarting.
@@ -38,7 +45,7 @@ if [[ "$INSTALL_XRAY" != true && "$INSTALL_HYSTERIA" != true ]]; then
   exit 2
 fi
 
-for required in curl sha256sum awk mktemp flock realpath install mv cp systemctl; do
+for required in curl sha256sum awk mktemp flock realpath install mv cp systemctl stat; do
   if ! command -v "$required" >/dev/null 2>&1; then
     echo "Required command is missing: $required" >&2
     exit 1
@@ -151,22 +158,51 @@ unset credentials
 fetch() {
   local url="$1" output="$2"
   curl --fail --silent --show-error --location \
+    --proto '=https' --proto-redir '=https' \
     --retry 3 --connect-timeout 15 --max-time 120 \
     --config "$AUTH_CONFIG" --output "$output" "$url"
 }
 BASE_URL="${GEODATA_URL%/}"
-fetch "$BASE_URL/geoip.dat" "$NEW_DAT"
-fetch "$BASE_URL/geoip.dat.sha256" "$NEW_SHA"
+if [[ "$GEODATA_MODE" == manifest ]]; then
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "Manifest mode requires python3" >&2
+    exit 1
+  fi
+  SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+  if [[ ! -f "$SCRIPT_DIR/resolve_manifest.py" ]]; then
+    echo "Manifest parser is missing: $SCRIPT_DIR/resolve_manifest.py" >&2
+    exit 1
+  fi
+  LATEST="$TMP_DIR/latest.json"
+  fetch "$BASE_URL/latest.json" "$LATEST"
+  MANIFEST_DATA="$(python3 "$SCRIPT_DIR/resolve_manifest.py" "$LATEST")" || exit 1
+  read -r EXPECTED MANIFEST_SIZE <<< "$MANIFEST_DATA"
+  # Do not trust URLs in a server-controlled JSON document. Parse and
+  # validate canonical release paths, then build paths from the SHA256.
+  fetch "$BASE_URL/releases/$EXPECTED/geoip.dat" "$NEW_DAT"
+  fetch "$BASE_URL/releases/$EXPECTED/geoip.dat.sha256" "$NEW_SHA"
+else
+  fetch "$BASE_URL/geoip.dat" "$NEW_DAT"
+  fetch "$BASE_URL/geoip.dat.sha256" "$NEW_SHA"
+fi
 if [[ ! -s "$NEW_DAT" ]]; then
   echo "Downloaded GeoIP file is empty" >&2
   exit 1
 fi
 
-EXPECTED="$(awk 'NR==1 {print $1}' "$NEW_SHA")"
+REMOTE_SHA="$(awk 'NR==1 {print $1}' "$NEW_SHA")"
 ACTUAL="$(sha256sum "$NEW_DAT" | awk '{print $1}')"
-if [[ ! "$EXPECTED" =~ ^[[:xdigit:]]{64}$ || "${EXPECTED,,}" != "$ACTUAL" ]]; then
-  echo "GeoIP SHA256 validation failed (expected: $EXPECTED, actual: $ACTUAL)" >&2
+if [[ ! "$REMOTE_SHA" =~ ^[[:xdigit:]]{64}$ || "${REMOTE_SHA,,}" != "$ACTUAL" ]]; then
+  echo "GeoIP SHA256 validation failed (expected: $REMOTE_SHA, actual: $ACTUAL)" >&2
   exit 1
+fi
+if [[ "$GEODATA_MODE" == manifest ]]; then
+  if [[ "$REMOTE_SHA" != "$EXPECTED" ||
+        "$(stat -c %s -- "$NEW_DAT")" != "$MANIFEST_SIZE" ]]; then
+    echo "Downloaded GeoIP DAT does not match the pinned release manifest" >&2
+    exit 1
+  fi
+  echo "Validated immutable GeoIP release: $EXPECTED"
 fi
 echo "SHA256 OK: $ACTUAL"
 

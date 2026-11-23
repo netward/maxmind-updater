@@ -1,6 +1,7 @@
 """Offline smoke tests for the transactional client rollout."""
 import fcntl
 import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -21,22 +22,29 @@ class ClientRolloutTests(unittest.TestCase):
         self.dat.write_bytes(b"new-geodata")
         self.sha = self.root / "remote.sha256"
         self.sha.write_text(hashlib.sha256(self.dat.read_bytes()).hexdigest() + "\n")
+        self.manifest = self.root / "remote-latest.json"
+        self.make_manifest()
         self.xray = self.root / "xray/geoip.dat"
         self.hysteria = self.root / "hysteria/geoip.dat"
         self.config = self.root / "config.env"
         self.lock = self.root / "lock"
         self.log = self.root / "systemctl.log"
+        self.curl_log = self.root / "curl.log"
         self.fake("curl", """#!/usr/bin/env bash
 set -euo pipefail
 while (( $# > 0 )); do
   case "$1" in
     --output) output="$2"; shift 2;;
-    --config|--retry|--connect-timeout|--max-time) shift 2;;
+    --config|--retry|--connect-timeout|--max-time|--proto|--proto-redir) shift 2;;
     *) url="$1"; shift;;
   esac
 done
+printf '%s\\n' "$url" >> "$TEST_CURL_LOG"
 case "$url" in
-  */geoip.dat) cp "$TEST_REMOTE_DAT" "$output";;
+  */latest.json) cp "$TEST_MANIFEST" "$output";;
+  */releases/*/geoip.dat) cp "$TEST_REMOTE_DAT" "$output";;
+  */releases/*/geoip.dat.sha256) cp "$TEST_REMOTE_SHA" "$output";;
+  */geoip.dat) cp "${TEST_LEGACY_DAT:-$TEST_REMOTE_DAT}" "$output";;
   */geoip.dat.sha256) cp "$TEST_REMOTE_SHA" "$output";;
   *) exit 55;;
 esac
@@ -47,6 +55,24 @@ printf '%s\\n' "$*" >> "$TEST_SYSTEMCTL_LOG"
 if [[ "$1" == restart && "${TEST_FAIL_SERVICE:-}" == "$2" ]]; then exit 1; fi
 """)
         self.configure()
+
+    def make_manifest(self, **overrides):
+        checksum = hashlib.sha256(self.dat.read_bytes()).hexdigest()
+        manifest = {
+            "schema_version": 1,
+            "version": checksum,
+            "sha256": checksum,
+            "size_bytes": len(self.dat.read_bytes()),
+            "files": {
+                "geoip": f"releases/{checksum}/geoip.dat",
+                "sha256": f"releases/{checksum}/geoip.dat.sha256",
+            },
+        }
+        manifest.update(overrides)
+        self.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+
+    def manifest_config(self, shared=True):
+        self.configure(shared=shared, extra='GEODATA_MODE="manifest"\\n')
 
     def fake(self, name, content):
         path = self.bin / name
@@ -68,7 +94,8 @@ if [[ "$1" == restart && "${TEST_FAIL_SERVICE:-}" == "$2" ]]; then exit 1; fi
         env = dict(os.environ)
         env.update(PATH=f"{self.bin}:{os.environ['PATH']}", MMU_CONFIG_FILE=str(self.config),
                    MMU_LOCK_FILE=str(self.lock), TEST_REMOTE_DAT=str(self.dat),
-                   TEST_REMOTE_SHA=str(self.sha), TEST_SYSTEMCTL_LOG=str(self.log))
+                   TEST_REMOTE_SHA=str(self.sha), TEST_SYSTEMCTL_LOG=str(self.log),
+                   TEST_MANIFEST=str(self.manifest), TEST_CURL_LOG=str(self.curl_log))
         env.update(env_override or {})
         return subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True,
                               text=True, timeout=10)
@@ -151,6 +178,113 @@ if [[ "$1" == restart && "${TEST_FAIL_SERVICE:-}" == "$2" ]]; then exit 1; fi
         self.config.write_text(self.config.read_text().replace("https://", "http://"))
         result = self.run_client()
         self.assertEqual(result.returncode, 2)
+
+    def test_manifest_rollout_restarts_both_services(self):
+        self.manifest_config()
+        self.xray.parent.mkdir()
+        self.xray.write_bytes(b"old")
+        result = self.run_client()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Validated immutable GeoIP release", result.stdout)
+        self.assertEqual(self.xray.read_bytes(), self.dat.read_bytes())
+        self.assertEqual(len(self.logged()), 4)
+        urls = self.curl_log.read_text().splitlines()
+        self.assertEqual(len(urls), 3)
+        self.assertTrue(urls[0].endswith("/latest.json"))
+        self.assertTrue(all("/releases/" in url for url in urls[1:]))
+
+    def test_manifest_no_restart_when_unchanged(self):
+        self.manifest_config()
+        self.xray.parent.mkdir()
+        self.xray.write_bytes(self.dat.read_bytes())
+        result = self.run_client()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.logged(), [])
+
+    def test_manifest_malformed_json_fails_closed(self):
+        self.manifest_config()
+        self.manifest.write_text("{bad")
+        self.xray.parent.mkdir()
+        self.xray.write_bytes(b"old")
+        result = self.run_client()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("manifest rejected", result.stderr)
+        self.assertEqual(self.xray.read_bytes(), b"old")
+        self.assertEqual(self.curl_log.read_text().splitlines(),
+                         ["https://example.test/latest.json"])
+
+    def test_manifest_rejects_arbitrary_url(self):
+        self.manifest_config()
+        data = json.loads(self.manifest.read_text())
+        data["files"]["geoip"] = "https://evil.example/geoip.dat"
+        self.manifest.write_text(json.dumps(data))
+        result = self.run_client()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Unexpected manifest files.geoip path", result.stderr)
+        self.assertFalse(self.xray.exists())
+
+    def test_manifest_rejects_directory_traversal(self):
+        self.manifest_config()
+        data = json.loads(self.manifest.read_text())
+        data["files"]["geoip"] = "../../geoip.dat"
+        self.manifest.write_text(json.dumps(data))
+        result = self.run_client()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.xray.exists())
+
+    def test_manifest_rejects_wrong_size(self):
+        self.manifest_config()
+        data = json.loads(self.manifest.read_text())
+        data["size_bytes"] += 1
+        self.manifest.write_text(json.dumps(data))
+        self.xray.parent.mkdir()
+        self.xray.write_bytes(b"old")
+        result = self.run_client()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.xray.read_bytes(), b"old")
+        self.assertIn("pinned release manifest", result.stderr)
+
+    def test_manifest_rejects_wrong_sha(self):
+        self.manifest_config()
+        self.dat.write_bytes(b"tampered")
+        self.xray.parent.mkdir()
+        self.xray.write_bytes(b"old")
+        result = self.run_client()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.xray.read_bytes(), b"old")
+        self.assertIn("SHA256 validation failed", result.stderr)
+
+    def test_manifest_rejects_duplicate_json_keys(self):
+        self.manifest_config()
+        valid = self.manifest.read_text()
+        self.manifest.write_text('{"schema_version": 1, "schema_version": 2}')
+        result = self.run_client()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Duplicate JSON key", result.stderr)
+        self.assertFalse(self.xray.exists())
+
+    def test_manifest_missing_does_not_downgrade_to_legacy(self):
+        self.manifest_config()
+        self.manifest.unlink()
+        result = self.run_client()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.xray.exists())
+        self.assertEqual(self.curl_log.read_text().splitlines(),
+                         ["https://example.test/latest.json"])
+
+    def test_manifest_does_not_use_changed_legacy_file(self):
+        self.manifest_config()
+        legacy = self.root / "legacy.dat"
+        legacy.write_bytes(b"wrong-legacy-data")
+        result = self.run_client({"TEST_LEGACY_DAT": str(legacy)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.xray.read_bytes(), b"new-geodata")
+        self.assertNotIn("https://example.test/geoip.dat",
+                         self.curl_log.read_text())
+
+    def test_unknown_geodata_mode_rejected(self):
+        self.configure(extra='GEODATA_MODE="unknown"\\n')
+        self.assertEqual(self.run_client().returncode, 2)
 
     def test_no_destinations_rejected(self):
         self.configure(xray=False, hysteria=False)
