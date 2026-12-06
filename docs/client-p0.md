@@ -41,4 +41,11 @@ A collection of distinct destination paths cannot be committed by one atomic
 filesystem operation. systemctl is-active is not an application-level health
 check. SHA256 does not prove that the DAT file is semantically valid. If
 application configuration is faulty, restoring DAT might not restore service.
-The server publication process is still non-atomic across DAT and SHA256.
+Legacy flat URLs are not a multi-request snapshot. For version consistency,
+configure GEODATA_MODE=manifest after deploying server P0 and enabling
+Nginx routes /latest.json and /releases/. The manifest is validated before
+constructing canonical release URLs. SHA256 from the pinned manifest, the
+immutable .sha256 file, actual DAT SHA256 and size must all agree.
+There is no silent downgrade to legacy when manifest fetching fails.
+This prevents a torn *download* but does not make simultaneous writes to
+separate target destination files a single filesystem transaction.
