@@ -20,6 +20,8 @@ SOURCES = {
     "ipinfo-lite": ("https://ipinfo.io/developers/ipinfo-lite-database", "CC-BY-SA-4.0", "geolocation"),
     "dbip-country-lite": ("https://db-ip.com/db/download/ip-to-country-lite", "CC-BY-4.0", "geolocation"),
     "iptoasn": ("https://iptoasn.com/", "PDDL-1.0", "unspecified"),
+    "ripe-ris": ("https://ris.ripe.net/docs/ris-whois/", "RIPE-NCC-terms", "bgp-origin"),
+    "routeviews-rib": ("https://archive.routeviews.org/", "RouteViews-terms", "bgp-origin"),
     "caida-pfx2as": ("https://www.caida.org/catalog/datasets/routeviews-prefix2as/", "CAIDA-public-AUA", "bgp-origin"),
 }
 HEX = re.compile(r"[0-9a-f]{64}")
@@ -94,6 +96,23 @@ def rows(source, stream):
                 raise ValueError("Invalid IPinfo row length")
             yield (*bounds(row["network"]), country(row["country_code"]), asn(row["asn"]),
                    row["as_name"] or None, row["as_domain"] or None, None)
+    elif source == "ripe-ris":
+        for line in stream:
+            if not line.strip() or line.lstrip().startswith(("%", "#")):
+                continue
+            fields = line.split()
+            if len(fields) != 3 or not fields[2].isdigit():
+                raise ValueError("Unexpected RISwhois record")
+            origin = re.sub(r"(?i)AS(?=\d)", "", fields[0])
+            yield (*bounds(fields[1]), None, None, None, None, origins(origin))
+    elif source == "routeviews-rib":
+        # Deduplicated prefix + origin from bgpdump -m RIB records.
+        # Multiple observations remain separate evidence rows.
+        for line in stream:
+            fields = line.rstrip("\r\n").split("\t")
+            if len(fields) != 2:
+                raise ValueError("Expected RouteViews prefix/origin TSV")
+            yield (*bounds(fields[0]), None, None, None, None, origins(fields[1]))
     else:
         reader = csv.reader(stream, delimiter="," if source == "dbip-country-lite" else "\t")
         for row in reader:

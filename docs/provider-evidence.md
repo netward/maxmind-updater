@@ -56,3 +56,5 @@ and BGP origin, mark disagreement, preserve provenance and measure routing
 false positives. No licensed data is included in this repository.
 
 Authenticated IPinfo synchronization and single 2IP diagnostics: see [provider fetch](provider-fetch.md).
+
+BGP snapshots: see [BGP source acquisition](bgp-sources.md). CAIDA pfx2as is derived from RouteViews, not an independent routing observation. RIPE RIS and native RouteViews RIBs remain separate evidence; no voting or publication is implemented.

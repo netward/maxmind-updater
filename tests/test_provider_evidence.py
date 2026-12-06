@@ -54,6 +54,16 @@ class ProviderTests(unittest.TestCase):
         self.assertIsNone(asn)
         self.assertEqual(json.loads(groups),[[123],[456,789]])
 
+    def test_ris_origin_pairs_and_comments(self):
+        self.load("ripe-ris", "% header\n123\t192.0.2.0/24\t10\nAS456\t192.0.2.0/24\t5\n{789,123}\t2001:db8::/32\t20\n% end\n", allow_unverified=True)
+        self.assertEqual(self.query("SELECT family,origin_groups FROM evidence"),
+                         [(4,"[[123]]"),(4,"[[456]]"),(6,"[[789,123]]")])
+
+    def test_routeviews_observations_preserved(self):
+        self.load("routeviews-rib", "192.0.2.0/24\t123\n192.0.2.0/24\t456,789\n", allow_unverified=True)
+        self.assertEqual(self.query("SELECT origin_groups FROM evidence"),
+                         [("[[123]]",),("[[456,789]]",)])
+
     def test_checksum_mismatch_or_missing_rejected(self):
         self.file.write_bytes(gzip.compress(b"192.0.2.1,192.0.2.5,NL\n"))
         for expected in (None,"0"*64):
