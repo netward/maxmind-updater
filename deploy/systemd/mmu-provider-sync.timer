@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily private provider evidence refresh
+
+[Timer]
+OnCalendar=*-*-* 02:10:00 UTC
+Persistent=true
+Unit=mmu-provider-sync.service
+
+[Install]
+WantedBy=timers.target

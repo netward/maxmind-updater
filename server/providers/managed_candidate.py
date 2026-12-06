@@ -9,6 +9,7 @@ import tempfile
 import yaml
 from build_candidate import run
 from fetch_providers import private_dir
+from sync_providers import active_evidence, settings as sync_settings
 
 
 def settings(config):
@@ -30,7 +31,7 @@ def execute(base, root, config):
     policy = json.loads(Path(__file__).with_name("organization-policy.json").read_text())
     # Only aliases relevant to explicitly configured groups are applied.
     policy["rules"] = [r for r in policy["rules"] if r["group"] in config["groups"]]
-    evidence = root / "evidence"
+    evidence = active_evidence(root) if sync_settings(config)[0] else root / "evidence"
     output = Path(tempfile.mkdtemp(prefix="run-", dir=root))
     try:
         run(base, evidence / "ipinfo.sqlite3", config, policy, evidence, output,
