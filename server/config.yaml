@@ -81,3 +81,11 @@ provider_sync:
   enabled: false
   allow_unverified_bgp: false
   caida_max_age_days: 7
+
+# Evidence freshness and private cache/retention. Cleanup is opt-in.
+provider_maintenance:
+  max_checked_age_hours: 36
+  retention_enabled: false
+  keep_last: 3
+  min_age_hours: 48
+  candidate_cache: true

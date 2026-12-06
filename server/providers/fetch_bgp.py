@@ -11,7 +11,9 @@ import tempfile
 from urllib.parse import urlsplit
 import os
 
-from import_evidence import import_source, origins
+from import_evidence import import_source, origins, checksum
+import shutil
+import hashlib
 from fetch_providers import private_dir
 
 LIMIT = 128 * 1024**2
@@ -40,7 +42,14 @@ def download(url, destination):
         raise ValueError("Invalid BGP download size")
 
 
-def sync(root, source, family, url=None, expected=None, allow_unverified=False):
+def importer_fingerprint():
+    base = Path(__file__).resolve().parent
+    return hashlib.sha256((checksum(base / "fetch_bgp.py") +
+                           checksum(base / "import_evidence.py")).encode()).hexdigest()
+
+
+def sync(root, source, family, url=None, expected=None, allow_unverified=False,
+         previous=None, previous_meta=None):
     if expected is None and not allow_unverified:
         raise ValueError("Supply provider SHA256 or explicitly allow HTTPS-only evidence")
     root = private_dir(root)
@@ -55,6 +64,24 @@ def sync(root, source, family, url=None, expected=None, allow_unverified=False):
         path = Path(temp) / "snapshot.gz"
         print(f"Downloading {source} IPv{family}", flush=True)
         download(url, path)
+        digest = checksum(path)
+        if expected is not None and digest != expected:
+            raise ValueError("BGP input SHA256 mismatch")
+        if (previous is not None and previous_meta is not None
+                and previous_meta.get("source") == source
+                and previous_meta.get("family") == family
+                and previous_meta.get("input_sha256") == digest
+                and previous_meta.get("importer_sha256") == importer_fingerprint()
+                and previous_meta.get("checksum_matched") == (expected is not None)
+                and not previous.is_symlink() and previous.is_file()
+                and checksum(previous) == previous_meta.get("database_sha256")):
+            if out.is_symlink() or (out.exists() and not out.is_file()):
+                raise ValueError("Unsafe output")
+            stage = Path(temp) / "cached.sqlite3"
+            shutil.copy2(previous, stage)
+            os.replace(stage, out)
+            print(f"BGP unchanged; skipping import: {source} IPv{family}", flush=True)
+            return
         # Import to a separate database and check family before replacing.
         stage = Path(temp) / "evidence.sqlite3"
         import_source(source, path, stage, expected=expected, allow_unverified=allow_unverified)
