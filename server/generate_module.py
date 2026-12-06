@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export only .ru domains and MaxMind geolocated RU IPv4/IPv6 ranges."""
+"""Export Russian domain suffixes and MaxMind geolocated RU IPv4/IPv6 ranges."""
 from __future__ import annotations
 
 import csv
@@ -7,6 +7,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import re
 from pathlib import Path
 import tempfile
 from datetime import datetime, timezone
@@ -15,6 +16,9 @@ from geobase_release import _atomic_write, _json_bytes
 from maxmind_data import country_source
 
 MAX_BYTES = 16 * 1024 * 1024
+MAX_DOMAINS_BYTES = 1024 * 1024
+BUILTIN_SUFFIXES = ("ru", "xn--p1ai", "su")
+LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 
 
 def rows(path: Path, required: set[str]):
@@ -25,7 +29,32 @@ def rows(path: Path, required: set[str]):
         yield from reader
 
 
-def render(country_dir: Path) -> bytes:
+def domain_suffixes(path: Path) -> list[str]:
+    """Read operator-owned suffixes, normalize IDN, reject rule injection."""
+    if not path.is_file() or not 0 < path.stat().st_size <= MAX_DOMAINS_BYTES:
+        raise ValueError(f"Missing, empty or oversized domain list: {path}")
+    extra = set()
+    for number, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
+        domain = line.strip()
+        if not domain or domain.startswith("#"):
+            continue
+        try:
+            domain = domain.removesuffix(".").encode("idna").decode("ascii").lower()
+        except UnicodeError as exc:
+            raise ValueError(f"Invalid domain at line {number}") from exc
+        if (len(domain) > 253 or not all(LABEL.fullmatch(label) for label in domain.split("."))
+                or domain.split(".")[-1].isdigit()):
+            raise ValueError(f"Invalid domain suffix at line {number}")
+        if any(domain == zone or domain.endswith("." + zone) for zone in BUILTIN_SUFFIXES):
+            continue
+        extra.add(domain)
+    if not extra:
+        raise ValueError("Domain list contains no additional suffixes")
+    return [*BUILTIN_SUFFIXES, *sorted(extra)]
+
+
+def render(country_dir: Path, domains_path: Path) -> bytes:
+    suffixes = domain_suffixes(domains_path)
     locations = country_dir / "GeoLite2-Country-Locations-en.csv"
     ru_ids = set()
     for row in rows(locations, {"geoname_id", "country_iso_code"}):
@@ -39,10 +68,10 @@ def render(country_dir: Path) -> bytes:
 
     lines = [
         "#!name=RU DIRECT",
-        "#!desc=Russian .ru domains and MaxMind GeoLite2 Country RU networks",
+        "#!desc=Russian service domains and MaxMind GeoLite2 Country RU networks",
         "",
         "[Rule]",
-        "DOMAIN-SUFFIX,ru,DIRECT",
+        *[f"DOMAIN-SUFFIX,{suffix},DIRECT" for suffix in suffixes],
         "",
     ]
     for version in (4, 6):
@@ -121,7 +150,10 @@ def run(base: Path, config: dict) -> None:
     if country_source(config) != "maxmind":
         raise ValueError("RU module requires build.country_source: maxmind")
     root = Path(config["paths"]["output_geoip_path"]).parent
-    content = render(base / "current/country")
+    domain_path = options.get("domains_path", str(base / "base/ru-domains.txt"))
+    if not isinstance(domain_path, str) or not Path(domain_path).is_absolute():
+        raise ValueError("module.domains_path must be an absolute file path")
+    content = render(base / "current/country", Path(domain_path))
     publish_module(content, root)
 
 

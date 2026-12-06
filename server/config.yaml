@@ -51,6 +51,7 @@ groups:
       - "Meta"
       - "Facebook"
 
-# Optional Shadowrocket export: .ru and geolocated MaxMind RU networks only.
+# Optional Shadowrocket export: Russian domains and geolocated MaxMind RU networks.
 module:
   enabled: false
+  domains_path: "/opt/maxmind-updater/base/ru-domains.txt"

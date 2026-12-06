@@ -9,6 +9,12 @@ Add to the existing config.yaml (do not replace other settings):
 
     module:
       enabled: true
+      domains_path: "/opt/maxmind-updater/base/ru-domains.txt"
+
+Copy the operator-maintained domain list to domains_path before enabling.
+Use UTF-8, one domain suffix per line, with optional # comments. No rule
+syntax or URLs. The file is local and is not overwritten by updates.
+Missing, invalid or empty additional domain lists fail generation.
 
 Requires build.country_source: maxmind. No template or ASN groups are needed.
 The generator reads the freshly extracted GeoLite2 Country Locations-en and
@@ -16,13 +22,16 @@ Blocks-IPv4/IPv6 CSVs. It selects only networks whose geoname_id maps to RU,
 not the registered or represented country. Adjacent and overlapping networks
 are collapsed without adding IP addresses. Both families must be nonempty.
 
-The module contains one DOMAIN-SUFFIX,ru,DIRECT and explicit
-IP-CIDR/IP-CIDR6 DIRECT,no-resolve rules. No other domain suffixes, PROXY,
-GEOIP or FINAL rules are added; unmatched traffic follows the client's
-existing configuration. no-resolve does not trigger DNS solely to match IP
-rules; these rules apply to IP destinations or already available addresses.
-The .ru suffix covers all .ru subdomains, not .su or .рф. MaxMind does not
-enumerate domain names and geolocation is an estimate.
+The module contains DIRECT domain suffixes ru, xn--p1ai (.рф), su (.su)
+and the additional operator-provided Russian service suffixes (including
+international TLDs). .su is a historical Soviet-zone policy choice, not
+a guarantee of Russian ownership. IDNs are normalized to ASCII; duplicates
+and suffixes already covered by these zones are omitted. Domain lists
+are not derived from MaxMind and do not update automatically; review
+their accuracy separately. No PROXY, GEOIP or FINAL rules are added.
+The IP-CIDR/IP-CIDR6 DIRECT,no-resolve rules are unchanged. Unmatched
+traffic follows the client's existing configuration. no-resolve does not
+trigger DNS solely to match IP rules.
 
 The existing update-all.sh calls generate_module.py after successful GeoIP
 publication. A failed module build leaves its last valid release intact and
