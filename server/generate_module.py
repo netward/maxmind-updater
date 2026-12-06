@@ -47,8 +47,14 @@ def fetch_pair(url: str, suffix: str, algorithm: str, target: Path) -> None:
     fetch(url, target, MAX_SOURCE)
     fetch(url + suffix, checksum_file, 4096)
     size = 64 if algorithm == "sha256" else 32
-    match = re.fullmatch(r"\s*([a-fA-F0-9]{" + str(size) + r"})(?:[ \t]+[^\r\n]+)?\s*",
-                         checksum_file.read_text(encoding="ascii"))
+    hex_digest = r"([a-fA-F0-9]{" + str(size) + r"})"
+    checksum_text = checksum_file.read_text(encoding="ascii").strip()
+    # GNU/coreutils and raw digests, plus tagged BSD checksums used by RIPE.
+    match = re.fullmatch(hex_digest + r"(?:[ \t]+[^\r\n]+)?", checksum_text)
+    if not match:
+        match = re.fullmatch(re.escape(algorithm.upper()) +
+                             r" \([^\r\n()]+\)[ \t]*=[ \t]*" + hex_digest,
+                             checksum_text)
     if not match:
         raise ValueError(f"Invalid {algorithm} source checksum: {target.name}")
     digest = hashlib.new(algorithm)

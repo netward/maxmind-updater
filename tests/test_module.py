@@ -172,6 +172,36 @@ class ModuleTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fetch_pair("https://example.test/dlc.dat", ".sha256sum", "sha256", target)
 
+    def test_ripe_bsd_md5_and_other_formats(self):
+        target = self.root / "delegated-ripencc"
+        body = b"sample RIPE data"
+        digest = hashlib.md5(body).hexdigest()
+        filename = "delegated-ripencc-extended-latest"
+        for checksum in (f"MD5 ({filename}) = {digest}\n", f"{digest}  {filename}\n",
+                         f"{digest}\n", f"MD5 ({filename}) = {digest.upper()}\r\n"):
+            with self.subTest(checksum=checksum):
+                def fake(cmd, **kwargs):
+                    output = Path(cmd[cmd.index("--output") + 1])
+                    output.write_bytes(checksum.encode("ascii") if cmd[-1].endswith(".md5") else body)
+                with patch("generate_module.subprocess.run", side_effect=fake):
+                    fetch_pair("https://example.test/" + filename, ".md5", "md5", target)
+
+    def test_ripe_bsd_md5_rejects_bad_checksum(self):
+        target = self.root / "delegated-ripencc"
+        body = b"sample RIPE data"
+        digest = hashlib.md5(body).hexdigest()
+        for checksum in ("MD5 (delegated-ripencc-extended-latest) = " + "0" * 32,
+                         "SHA256 (delegated-ripencc-extended-latest) = " + digest,
+                         "MD5 (delegated-ripencc-extended-latest) = " + digest + "\nextra",
+                         "MD5 (delegated-ripencc-extended-latest) = " + digest[:-1]):
+            with self.subTest(checksum=checksum):
+                def fake(cmd, **kwargs):
+                    output = Path(cmd[cmd.index("--output") + 1])
+                    output.write_bytes(checksum.encode("ascii") if cmd[-1].endswith(".md5") else body)
+                with patch("generate_module.subprocess.run", side_effect=fake):
+                    with self.assertRaises(ValueError):
+                        fetch_pair("https://example.test/delegated-ripencc-extended-latest", ".md5", "md5", target)
+
 
 if __name__ == "__main__":
     unittest.main()
