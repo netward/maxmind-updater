@@ -86,9 +86,16 @@ class RetentionTests(unittest.TestCase):
         self.release("releases", 2, 1, active=True)
         self.execute()
         os.utime(old, ns=(NOW+HOUR, NOW+HOUR))
+        # Two newer publications push the reactivated release out of the
+        # protected set again before the next cleanup.
+        self.release("releases", 3, -2)
+        self.release("releases", 4, -3, active=True)
         self.assertEqual(self.execute(50), 0)
         self.assertTrue(old.exists())
-        self.assertEqual(self.execute(100), 0)
+        self.assertEqual(self.execute(97), 0)
+        self.assertTrue(old.exists())
+        self.assertEqual(self.execute(98), 3)
+        self.assertFalse(old.exists())
 
     def test_invalid_module_manifest_blocks_dat_deletion(self):
         old = self.release("releases", 0, 100)
