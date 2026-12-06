@@ -13,7 +13,7 @@ SOURCE="$REPO_ROOT/server"
 DEST="/opt/maxmind-updater"
 
 for file in downloader.py verify.py extract.py generate_asn_groups.py \
-            build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py config.yaml bin/update-all.sh .env.example; do
+            build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py generate_module.py config.yaml bin/update-all.sh .env.example; do
   if [[ ! -f "$SOURCE/$file" ]]; then
     echo "Missing source file: $SOURCE/$file" >&2
     exit 1
@@ -53,7 +53,7 @@ fi
 
 echo '[3/5] Installing application files'
 for file in downloader.py verify.py extract.py generate_asn_groups.py \
-            build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py; do
+            build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py generate_module.py; do
   install -m 0755 "$SOURCE/$file" "$DEST/$file"
 done
 install -m 0755 "$SOURCE/bin/update-all.sh" "$DEST/bin/update-all.sh"

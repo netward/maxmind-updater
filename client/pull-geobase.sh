@@ -33,15 +33,17 @@ INSTALL_XRAY="${INSTALL_XRAY:-${RESTART_XRAY:-true}}"
 INSTALL_HYSTERIA="${INSTALL_HYSTERIA:-${RESTART_HYSTERIA:-false}}"
 RESTART_XRAY="${RESTART_XRAY:-true}"
 RESTART_HYSTERIA="${RESTART_HYSTERIA:-false}"
-for flag in INSTALL_XRAY INSTALL_HYSTERIA RESTART_XRAY RESTART_HYSTERIA; do
+INSTALL_MODULE="${INSTALL_MODULE:-false}"
+MODULE_PATH="${MODULE_PATH:-/opt/mmu-client/module.txt}"
+for flag in INSTALL_XRAY INSTALL_HYSTERIA RESTART_XRAY RESTART_HYSTERIA INSTALL_MODULE; do
   case "${!flag}" in
     true|false) ;;
     *) echo "$flag must be 'true' or 'false'" >&2; exit 2 ;;
   esac
 done
 
-if [[ "$INSTALL_XRAY" != true && "$INSTALL_HYSTERIA" != true ]]; then
-  echo 'No GeoIP destination is enabled (INSTALL_XRAY / INSTALL_HYSTERIA)' >&2
+if [[ "$INSTALL_XRAY" != true && "$INSTALL_HYSTERIA" != true && "$INSTALL_MODULE" != true ]]; then
+  echo 'No destination is enabled (INSTALL_XRAY / INSTALL_HYSTERIA / INSTALL_MODULE)' >&2
   exit 2
 fi
 
@@ -75,6 +77,7 @@ COMMITTED_COUNT=0
 RESTARTS_STARTED=0
 
 declare -A TARGET_SET=()
+MODULE_TARGET=''
 declare -A SERVICE_SET=()
 TARGETS=()
 
@@ -139,6 +142,44 @@ add_destination() {
 
 add_destination "$INSTALL_XRAY" "${XRAY_GEOIP_PATH:-}"
 add_destination "$INSTALL_HYSTERIA" "${HYSTERIA_GEOIP_PATH:-}"
+if [[ "$INSTALL_MODULE" == true ]]; then
+  if [[ "$MODULE_PATH" != /* || -L "$MODULE_PATH" || "${MODULE_PATH##*/}" != module.txt ]]; then
+    echo 'MODULE_PATH must be an absolute regular-file path ending in module.txt' >&2
+    exit 2
+  fi
+  MODULE_TARGET="$(realpath -m -- "$MODULE_PATH")"
+  for dst in "${TARGETS[@]}"; do
+    if [[ "$MODULE_TARGET" == "$dst" || "$MODULE_TARGET" == "$dst.bak" ||
+          "$MODULE_TARGET.bak" == "$dst" ]]; then
+      echo 'Module and GeoIP destinations must not overlap' >&2
+      exit 2
+    fi
+  done
+fi
+
+# Fail before any download or destination change if a requested service is
+# absent, masked or otherwise not loadable. Do not query install-only targets.
+declare -A PREFLIGHT_SEEN=()
+preflight_service() {
+  local restart="$1" enabled="$2" unit="$3" load
+  [[ "$restart" == true && "$enabled" == true ]] || return 0
+  if [[ ! "$unit" =~ ^[A-Za-z0-9_][A-Za-z0-9_.@:-]*$ ]]; then
+    echo "Preflight: invalid systemd service name: $unit" >&2
+    exit 2
+  fi
+  [[ -z "${PREFLIGHT_SEEN[$unit]+set}" ]] || return 0
+  if ! load="$(systemctl show --property=LoadState --value -- "$unit")"; then
+    echo "Preflight: unable to inspect systemd service $unit" >&2
+    exit 2
+  fi
+  if [[ "$load" != loaded ]]; then
+    echo "Preflight: systemd service $unit is not loadable (LoadState=$load); check INSTALL_* and RESTART_* settings" >&2
+    exit 2
+  fi
+  PREFLIGHT_SEEN[$unit]=1
+}
+preflight_service "$RESTART_XRAY" "$INSTALL_XRAY" "${XRAY_SERVICE:-xray}"
+preflight_service "$RESTART_HYSTERIA" "$INSTALL_HYSTERIA" "${HYSTERIA_SERVICE:-hysteria-server}"
 
 # Keep Basic Auth credentials out of the curl process command line and env.
 # A temporary curl config is readable only by root and removed on exit.
@@ -163,6 +204,8 @@ fetch() {
     --config "$AUTH_CONFIG" --output "$output" "$url"
 }
 BASE_URL="${GEODATA_URL%/}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+if (( ${#TARGETS[@]} > 0 )); then
 if [[ "$GEODATA_MODE" == manifest ]]; then
   if ! command -v python3 >/dev/null 2>&1; then
     echo "Manifest mode requires python3" >&2
@@ -205,13 +248,39 @@ if [[ "$GEODATA_MODE" == manifest ]]; then
   echo "Validated immutable GeoIP release: $EXPECTED"
 fi
 echo "SHA256 OK: $ACTUAL"
+fi
+
+if [[ "$INSTALL_MODULE" == true ]]; then
+  MODULE_MANIFEST="$TMP_DIR/module-latest.json"
+  NEW_MODULE="$TMP_DIR/module.txt"
+  fetch "$BASE_URL/module-latest.json" "$MODULE_MANIFEST"
+  MODULE_INFO="$(python3 "$SCRIPT_DIR/resolve_manifest.py" "$MODULE_MANIFEST" module)" || exit 1
+  read -r MODULE_SHA MODULE_SIZE <<< "$MODULE_INFO"
+  fetch "$BASE_URL/module-releases/$MODULE_SHA/module.txt" "$NEW_MODULE"
+  fetch "$BASE_URL/module-releases/$MODULE_SHA/module.txt.sha256" "$TMP_DIR/module.sha256"
+  if [[ "$(sha256sum "$NEW_MODULE" | awk '{print $1}')" != "$MODULE_SHA" ||
+        "$(cat "$TMP_DIR/module.sha256")" != "$MODULE_SHA" ||
+        "$(stat -c %s -- "$NEW_MODULE")" != "$MODULE_SIZE" ]]; then
+    echo 'Shadowrocket module checksum or size mismatch' >&2
+    exit 1
+  fi
+  echo "Validated immutable Shadowrocket module: $MODULE_SHA"
+  TARGETS+=("$MODULE_TARGET")
+fi
 
 for dst in "${TARGETS[@]}"; do
+  if [[ "$dst" == "$MODULE_TARGET" ]]; then
+    source_file="$NEW_MODULE"
+    expected_hash="$MODULE_SHA"
+  else
+    source_file="$NEW_DAT"
+    expected_hash="$ACTUAL"
+  fi
   if [[ -L "$dst" || ( -e "$dst" && ! -f "$dst" ) ]]; then
     echo "Unsafe or non-file GeoIP destination: $dst" >&2
     exit 1
   fi
-  if [[ -f "$dst" && "$(sha256sum "$dst" | awk '{print $1}')" == "$ACTUAL" ]]; then
+  if [[ -f "$dst" && "$(sha256sum "$dst" | awk '{print $1}')" == "$expected_hash" ]]; then
     echo "$dst already up to date"
     continue
   fi
@@ -219,7 +288,7 @@ for dst in "${TARGETS[@]}"; do
   mkdir -p -- "$(dirname -- "$dst")"
   staged="$(mktemp "${dst}.mmu-new.XXXXXXXX")"
   STAGED_FILES+=("$staged")
-  install -m 0644 -- "$NEW_DAT" "$staged"
+  install -m 0644 -- "$source_file" "$staged"
   snapshot=''
   had_old=false
   if [[ -f "$dst" ]]; then

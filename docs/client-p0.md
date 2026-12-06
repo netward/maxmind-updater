@@ -6,7 +6,9 @@ GitHub bootstrap, or the publication format.
 ## Behaviour
 
 1. Take an exclusive lock with flock (default /run/lock/mmu-client.lock).
-2. Download geoip.dat and its SHA256 over HTTPS with bounded curl retries.
+2. Before downloads, check LoadState=loaded for every service with both
+   INSTALL_* and RESTART_* enabled; fail closed if missing, masked or uninspectable.
+   Download geoip.dat and its SHA256 over HTTPS with bounded curl retries.
 3. Verify SHA256 before touching any destination.
 4. Deduplicate destinations: shared Xray/Hysteria paths are written once.
 5. Stage and snapshot each changed destination on its own filesystem.

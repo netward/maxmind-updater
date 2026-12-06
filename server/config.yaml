@@ -50,3 +50,7 @@ groups:
     names:
       - "Meta"
       - "Facebook"
+
+# Optional automated Russian DIRECT module (MaxMind + RIPE + V2Fly GeoSite).
+module:
+  enabled: false
