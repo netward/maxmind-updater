@@ -20,6 +20,10 @@ for file in downloader.py verify.py extract.py generate_asn_groups.py \
   fi
 done
 
+for file in build_candidate.py managed_candidate.py compare_providers.py reconcile_providers.py organization_policy.py organization-policy.json fetch_providers.py fetch_bgp.py import_evidence.py; do
+  [[ -f "$SOURCE/providers/$file" ]] || { echo "Missing provider file: $file" >&2; exit 1; }
+done
+
 if ! command -v apt-get >/dev/null 2>&1; then
   echo "This installer supports Ubuntu/Debian (apt-get) only" >&2
   exit 1
@@ -56,6 +60,11 @@ for file in downloader.py verify.py extract.py generate_asn_groups.py \
             build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py generate_module.py release_retention.py build_cache.py disk_guard.py; do
   install -m 0755 "$SOURCE/$file" "$DEST/$file"
 done
+install -d -m 0700 "$DEST/providers"
+for file in build_candidate.py managed_candidate.py compare_providers.py reconcile_providers.py organization_policy.py fetch_providers.py fetch_bgp.py import_evidence.py; do
+  install -m 0700 "$SOURCE/providers/$file" "$DEST/providers/$file"
+done
+install -m 0600 "$SOURCE/providers/organization-policy.json" "$DEST/providers/organization-policy.json"
 install -m 0755 "$SOURCE/bin/update-all.sh" "$DEST/bin/update-all.sh"
 install -m 0644 "$SOURCE/.env.example" "$DEST/.env.example"
 

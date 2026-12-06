@@ -22,3 +22,6 @@ python3 ./build_cache.py
 ./generate_module.py
 
 ./release_retention.py --lock-held
+
+# Optional private experiment; normal publication is already complete.
+python3 ./providers/managed_candidate.py --lock-held
