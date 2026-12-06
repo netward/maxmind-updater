@@ -10,6 +10,7 @@ class RepositoryLayoutTests(unittest.TestCase):
             'server/downloader.py', 'server/verify.py', 'server/extract.py',
             'server/generate_asn_groups.py', 'server/build_geoip_dat.py',
             'server/config.yaml', 'server/bin/update-all.sh',
+            'server/release_retention.py', 'docs/release-retention.md',
             'client/resolve_manifest.py', 'docs/manifest-rollout.md',
             'server/.env.example', 'client/pull-geobase.sh',
             'client/.env.example', 'deploy/install-server.sh',

@@ -286,6 +286,8 @@ def publish(dat: Path, output_path: Path, config: dict, report_path: Path) -> di
             "updated_at": manifest["published_at"],
         }))
     # This single file is the new release's atomic commit point.
+    # Refresh the timestamp when reactivating an existing release hash.
+    os.utime(release_dir, None)
     _atomic_write(current, _json_bytes(manifest))
     print(f"Published immutable GeoIP release: {checksum}")
     return manifest
