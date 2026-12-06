@@ -157,6 +157,30 @@ if [[ "$INSTALL_MODULE" == true ]]; then
   done
 fi
 
+# Fail before any download or destination change if a requested service is
+# absent, masked or otherwise not loadable. Do not query install-only targets.
+declare -A PREFLIGHT_SEEN=()
+preflight_service() {
+  local restart="$1" enabled="$2" unit="$3" load
+  [[ "$restart" == true && "$enabled" == true ]] || return 0
+  if [[ ! "$unit" =~ ^[A-Za-z0-9_][A-Za-z0-9_.@:-]*$ ]]; then
+    echo "Preflight: invalid systemd service name: $unit" >&2
+    exit 2
+  fi
+  [[ -z "${PREFLIGHT_SEEN[$unit]+set}" ]] || return 0
+  if ! load="$(systemctl show --property=LoadState --value -- "$unit")"; then
+    echo "Preflight: unable to inspect systemd service $unit" >&2
+    exit 2
+  fi
+  if [[ "$load" != loaded ]]; then
+    echo "Preflight: systemd service $unit is not loadable (LoadState=$load); check INSTALL_* and RESTART_* settings" >&2
+    exit 2
+  fi
+  PREFLIGHT_SEEN[$unit]=1
+}
+preflight_service "$RESTART_XRAY" "$INSTALL_XRAY" "${XRAY_SERVICE:-xray}"
+preflight_service "$RESTART_HYSTERIA" "$INSTALL_HYSTERIA" "${HYSTERIA_SERVICE:-hysteria-server}"
+
 # Keep Basic Auth credentials out of the curl process command line and env.
 # A temporary curl config is readable only by root and removed on exit.
 if [[ "$GEODATA_USER" == *$'\n'* || "$GEODATA_PASS" == *$'\n'* ||

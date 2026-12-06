@@ -84,7 +84,9 @@ For module-only clients set INSTALL_XRAY="false" and INSTALL_HYSTERIA="false".
 Module downloads always use the independent immutable manifest, even when
 GeoIP is in legacy mode. The verified module and DAT, if both requested,
 are staged in the same client transaction. A module-only change does not
-restart Xray/Hysteria. The previous file is retained as module.txt.bak
+restart Xray/Hysteria. Before downloads, the client checks LoadState=loaded
+for every selected service whose restart is enabled; module-only and
+install-only configurations do not require those services. The previous file is retained as module.txt.bak
 after successful installation. The parent directory must be suitable for
 the chosen consumer; install does not automatically configure a web server
 on the client.

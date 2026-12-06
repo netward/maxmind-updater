@@ -43,6 +43,7 @@ class ClientRolloutTests(unittest.TestCase):
         self.lock = self.root / "lock"
         self.log = self.root / "systemctl.log"
         self.curl_log = self.root / "curl.log"
+        self.preflight_log = self.root / "preflight.log"
         self.fake("curl", """#!/usr/bin/env bash
 set -euo pipefail
 while (( $# > 0 )); do
@@ -67,6 +68,19 @@ esac
 """)
         self.fake("systemctl", """#!/usr/bin/env bash
 set -euo pipefail
+if [[ "$1" == show ]]; then
+  unit="${@: -1}"
+  printf '%s\\n' "$unit" >> "$TEST_PREFLIGHT_LOG"
+  if [[ "${TEST_SHOW_FAIL:-}" == "$unit" ]]; then exit 1; fi
+  if [[ "${TEST_MISSING_SERVICE:-}" == "$unit" ]]; then
+    echo not-found
+  elif [[ "${TEST_MASKED_SERVICE:-}" == "$unit" ]]; then
+    echo masked
+  else
+    echo loaded
+  fi
+  exit 0
+fi
 printf '%s\\n' "$*" >> "$TEST_SYSTEMCTL_LOG"
 if [[ "$1" == restart && "${TEST_FAIL_SERVICE:-}" == "$2" ]]; then exit 1; fi
 """)
@@ -111,7 +125,8 @@ if [[ "$1" == restart && "${TEST_FAIL_SERVICE:-}" == "$2" ]]; then exit 1; fi
         env.update(PATH=f"{self.bin}:{os.environ['PATH']}", MMU_CONFIG_FILE=str(self.config),
                    MMU_LOCK_FILE=str(self.lock), TEST_REMOTE_DAT=str(self.dat),
                    TEST_REMOTE_SHA=str(self.sha), TEST_SYSTEMCTL_LOG=str(self.log),
-                   TEST_MANIFEST=str(self.manifest), TEST_CURL_LOG=str(self.curl_log))
+                   TEST_MANIFEST=str(self.manifest), TEST_CURL_LOG=str(self.curl_log),
+                   TEST_PREFLIGHT_LOG=str(self.preflight_log))
         env.update(TEST_MODULE=str(self.module), TEST_MODULE_SHA=str(self.module_sha),
                    TEST_MODULE_MANIFEST=str(self.module_manifest))
         env.update(env_override or {})
@@ -370,6 +385,40 @@ if [[ "$1" == restart && "${TEST_FAIL_SERVICE:-}" == "$2" ]]; then exit 1; fi
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.logged(), [])
         self.assertEqual(self.module_dst.read_bytes(), self.module.read_bytes())
+
+    def test_preflight_missing_or_masked_service_preserves_all_files(self):
+        self.module_config(with_geoip=True)
+        self.xray.parent.mkdir()
+        self.xray.write_bytes(b"old-dat")
+        self.module_dst.write_bytes(b"old-module")
+        for env in ({"TEST_MISSING_SERVICE": "xray"},
+                    {"TEST_MASKED_SERVICE": "hysteria-server"},
+                    {"TEST_SHOW_FAIL": "xray"}):
+            with self.subTest(env=env):
+                result = self.run_client(env)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("Preflight:", result.stderr)
+                self.assertEqual(self.xray.read_bytes(), b"old-dat")
+                self.assertEqual(self.module_dst.read_bytes(), b"old-module")
+                self.assertFalse(self.curl_log.exists())
+                self.assertEqual(self.logged(), [])
+                self.assertFalse(self.module_dst.with_suffix(".txt.bak").exists())
+
+    def test_preflight_skips_module_only_and_install_only(self):
+        self.module_config()
+        result = self.run_client({"TEST_MISSING_SERVICE": "xray"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.preflight_log.exists())
+        self.configure(xray=False, hysteria=False, extra='INSTALL_XRAY="true"\n')
+        result = self.run_client({"TEST_MISSING_SERVICE": "xray"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.preflight_log.exists())
+
+    def test_preflight_checks_both_selected_services(self):
+        result = self.run_client()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.preflight_log.read_text().splitlines(),
+                         ["xray", "hysteria-server"])
 
     def test_no_destinations_rejected(self):
         self.configure(xray=False, hysteria=False)
