@@ -70,3 +70,8 @@ disk_guard:
   enabled: true
   min_free_mb: 1024
   min_free_percent: 5
+
+# Private experimental candidate; never published.
+candidate_build:
+  enabled: false
+  allow_unverified_bgp: false
