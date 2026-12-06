@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh private IPinfo and BGP evidence generation
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/maxmind-updater
+ExecStart=/opt/maxmind-updater/bin/sync-providers.sh
+TimeoutStartSec=45min
+UMask=0077

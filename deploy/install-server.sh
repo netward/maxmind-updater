@@ -13,14 +13,14 @@ SOURCE="$REPO_ROOT/server"
 DEST="/opt/maxmind-updater"
 
 for file in downloader.py verify.py extract.py generate_asn_groups.py \
-            build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py generate_module.py release_retention.py build_cache.py disk_guard.py config.yaml bin/update-all.sh .env.example; do
+            build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py generate_module.py release_retention.py build_cache.py disk_guard.py config.yaml bin/update-all.sh bin/sync-providers.sh .env.example; do
   if [[ ! -f "$SOURCE/$file" ]]; then
     echo "Missing source file: $SOURCE/$file" >&2
     exit 1
   fi
 done
 
-for file in build_candidate.py managed_candidate.py compare_providers.py reconcile_providers.py organization_policy.py organization-policy.json fetch_providers.py fetch_bgp.py import_evidence.py; do
+for file in build_candidate.py managed_candidate.py sync_providers.py compare_providers.py reconcile_providers.py organization_policy.py organization-policy.json fetch_providers.py fetch_bgp.py import_evidence.py; do
   [[ -f "$SOURCE/providers/$file" ]] || { echo "Missing provider file: $file" >&2; exit 1; }
 done
 
@@ -61,11 +61,12 @@ for file in downloader.py verify.py extract.py generate_asn_groups.py \
   install -m 0755 "$SOURCE/$file" "$DEST/$file"
 done
 install -d -m 0700 "$DEST/providers"
-for file in build_candidate.py managed_candidate.py compare_providers.py reconcile_providers.py organization_policy.py fetch_providers.py fetch_bgp.py import_evidence.py; do
+for file in build_candidate.py managed_candidate.py sync_providers.py compare_providers.py reconcile_providers.py organization_policy.py fetch_providers.py fetch_bgp.py import_evidence.py; do
   install -m 0700 "$SOURCE/providers/$file" "$DEST/providers/$file"
 done
 install -m 0600 "$SOURCE/providers/organization-policy.json" "$DEST/providers/organization-policy.json"
 install -m 0755 "$SOURCE/bin/update-all.sh" "$DEST/bin/update-all.sh"
+install -m 0700 "$SOURCE/bin/sync-providers.sh" "$DEST/bin/sync-providers.sh"
 install -m 0644 "$SOURCE/.env.example" "$DEST/.env.example"
 
 if [[ ! -f "$DEST/config.yaml" ]]; then
@@ -87,6 +88,9 @@ install -m 0644 "$SCRIPT_DIR/systemd/maxmind-updater.service" \
   /etc/systemd/system/maxmind-updater.service
 install -m 0644 "$SCRIPT_DIR/systemd/maxmind-updater.timer" \
   /etc/systemd/system/maxmind-updater.timer
+for unit in mmu-provider-sync.service mmu-provider-sync.timer; do
+  install -m 0644 "$SCRIPT_DIR/systemd/$unit" "/etc/systemd/system/$unit"
+done
 systemctl daemon-reload
 
 echo '[5/5] Done'

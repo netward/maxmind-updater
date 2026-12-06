@@ -33,7 +33,9 @@ def download(url, destination):
     subprocess.run(["curl", "--disable", "--fail", "--silent", "--show-error",
                     "--proto", "=https", "--proto-redir", "=https", "--location",
                     "--max-redirs", "3", "--connect-timeout", "15", "--max-time", "300",
-                    "--max-filesize", str(LIMIT), "--output", str(destination), url], check=True)
+                    "--max-filesize", str(LIMIT), "--output", str(destination), url], check=True,
+                   env={k: v for k, v in os.environ.items() if k not in
+                        ("IPINFO_TOKEN", "TWOIP_TOKEN", "MAXMIND_LICENSE_KEY", "MAXMIND_ACCOUNT_ID")})
     if not 0 < destination.stat().st_size <= LIMIT:
         raise ValueError("Invalid BGP download size")
 

@@ -34,8 +34,11 @@ if [[ "$ROLE" == 'server' ]]; then
   INSTALLER='install-server.sh'
   # Only files managed by the installer; never remove generated or private data by default.
   PROGRAM_FILES=(
-    'bin/update-all.sh' 'downloader.py' 'verify.py' 'extract.py'
+    'bin/update-all.sh' 'bin/sync-providers.sh' 'downloader.py' 'verify.py' 'extract.py'
     'generate_asn_groups.py' 'build_geoip_dat.py' 'geobase_release.py' 'maxmind_data.py' 'build_inputs.py' 'generate_module.py' 'release_retention.py' 'build_cache.py' 'disk_guard.py' '.env.example'
+    'providers/build_candidate.py' 'providers/managed_candidate.py' 'providers/sync_providers.py'
+    'providers/compare_providers.py' 'providers/reconcile_providers.py' 'providers/organization_policy.py'
+    'providers/organization-policy.json' 'providers/fetch_providers.py' 'providers/fetch_bgp.py' 'providers/import_evidence.py'
   )
 else
   DEST='/opt/mmu-client'
@@ -54,11 +57,18 @@ remove_role() {
 
   # Removing a role never requires a GitHub connection.
   if command -v systemctl >/dev/null 2>&1; then
+    if [[ "$ROLE" == server ]]; then
+      systemctl disable --now mmu-provider-sync.timer 2>/dev/null || true
+      systemctl stop mmu-provider-sync.service 2>/dev/null || true
+    fi
     systemctl disable --now "$TIMER" 2>/dev/null || true
     systemctl stop "$SERVICE" 2>/dev/null || true
   fi
 
   rm -f -- "$UNIT_DIR/$SERVICE" "$UNIT_DIR/$TIMER"
+  if [[ "$ROLE" == server ]]; then
+    rm -f -- "$UNIT_DIR/mmu-provider-sync.service" "$UNIT_DIR/mmu-provider-sync.timer"
+  fi
   for file in "${PROGRAM_FILES[@]}"; do
     rm -f -- "$DEST/$file"
   done
@@ -84,6 +94,7 @@ remove_role() {
     echo 'To delete those too, run remove with MMU_PURGE=1.'
   fi
   if [[ "$ROLE" == 'server' ]]; then
+    echo 'Private provider generations outside the application directory were preserved.'
     echo 'Any separately configured Nginx site and credentials were not changed.'
   else
     echo 'External GeoIP files and Xray/Hysteria services were not changed.'

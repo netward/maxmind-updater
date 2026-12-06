@@ -75,3 +75,9 @@ disk_guard:
 candidate_build:
   enabled: false
   allow_unverified_bgp: false
+
+# Separate opt-in daily refresh of private evidence generations.
+provider_sync:
+  enabled: false
+  allow_unverified_bgp: false
+  caida_max_age_days: 7
