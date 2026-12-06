@@ -170,7 +170,7 @@ def render(country_dir: Path, asn_dir: Path, geosite: Path, ripe: Path) -> bytes
     if not ru_ids:
         raise ValueError("No RU country locations")
 
-    lines = ["#!name=RU DIRECT",
+    lines = ["#!name=🇷🇺 Traffic Rules",
              "#!desc=Russian domains and IP networks from GeoSite, MaxMind and RIPE",
              "", "[Rule]", *domains, ""]
     for version in (4, 6):

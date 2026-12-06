@@ -68,6 +68,10 @@ class ModuleTests(unittest.TestCase):
     def render(self):
         return render(self.country, self.asn, self.geo, self.ripe)
 
+    def test_module_title(self):
+        self.assertEqual(self.render().decode("utf-8").splitlines()[0],
+                         "#!name=🇷🇺 Traffic Rules")
+
     def test_domain_types_and_exact_union(self):
         rules = [line for line in self.render().decode().splitlines()
                  if line and not line.startswith("#") and line != "[Rule]"]
