@@ -32,7 +32,8 @@ to explicit CIDRs (no dependence on Shadowrocket's ASN database).
 Exact aggregation separately for each IP family, no extra addresses beyond
 the union. Both families and ASN sources must be nonempty.
 
-Only DOMAIN-SUFFIX, DOMAIN, IP-CIDR and IP-CIDR6 DIRECT rules are emitted.
+Only DOMAIN-SUFFIX, DOMAIN and IP-CIDR DIRECT rules are emitted.
+IP-CIDR is used for both IPv4 and IPv6; the CIDR itself determines the family.
 No PROXY, GEOIP or FINAL. no-resolve does not initiate DNS solely to match IP
 rules. Unmatched traffic uses the existing client configuration.
 

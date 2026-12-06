@@ -195,7 +195,7 @@ def render(country_dir: Path, asn_dir: Path, geosite: Path, ripe: Path) -> bytes
         collapsed = list(ipaddress.collapse_addresses(networks))
         if any(net.prefixlen == 0 for net in collapsed):
             raise ValueError("RU networks unexpectedly cover the entire address family")
-        kind = "IP-CIDR" if version == 4 else "IP-CIDR6"
+        kind = "IP-CIDR"  # Shadowrocket uses IP-CIDR for both address families.
         lines.append(f"# RU IPv{version}: geolocation, registration and ASN union")
         lines.extend(f"{kind},{net},DIRECT,no-resolve" for net in collapsed)
         lines.append("")

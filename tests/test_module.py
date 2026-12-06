@@ -81,8 +81,8 @@ class ModuleTests(unittest.TestCase):
             "IP-CIDR,192.0.2.0/24,DIRECT,no-resolve",
             "IP-CIDR,198.51.100.0/25,DIRECT,no-resolve",
             "IP-CIDR,203.0.113.0/25,DIRECT,no-resolve",
-            "IP-CIDR6,2001:db8:1::/48,DIRECT,no-resolve",
-            "IP-CIDR6,2001:db8:2::/47,DIRECT,no-resolve",
+            "IP-CIDR,2001:db8:1::/48,DIRECT,no-resolve",
+            "IP-CIDR,2001:db8:2::/47,DIRECT,no-resolve",
         ])
 
     def test_asn_range(self):
