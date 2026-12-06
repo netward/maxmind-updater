@@ -64,3 +64,9 @@ retention:
 # Reuse a build only when its input fingerprint and published output match.
 build_cache:
   enabled: true
+
+# Keep a reserve on each filesystem used by the server update.
+disk_guard:
+  enabled: true
+  min_free_mb: 1024
+  min_free_percent: 5

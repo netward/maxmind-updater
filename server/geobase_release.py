@@ -18,6 +18,8 @@ import shutil
 import tempfile
 from datetime import datetime, timezone
 
+from disk_guard import require_space, existing_size, MIB
+
 
 class ReleaseError(ValueError):
     """A generated DAT or release is not safe to publish."""
@@ -222,6 +224,13 @@ def publish(dat: Path, output_path: Path, config: dict, report_path: Path) -> di
 
     root = output_path.parent
     releases = root / "releases"
+    # Budget a complete immutable release, flat replacement and old flat
+    # backup, plus metadata. Grouping by filesystem avoids double counting
+    # the reserve itself while adding simultaneous write budgets.
+    require_space(config, "before GeoIP publication", [
+        (releases, dat.stat().st_size + report_path.stat().st_size + MIB),
+        (root, dat.stat().st_size + existing_size(output_path) + MIB),
+    ])
     releases.mkdir(parents=True, exist_ok=True)
     os.chmod(releases, 0o755)
     current = root / "latest.json"

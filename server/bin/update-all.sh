@@ -13,6 +13,7 @@ set -a
 source /opt/maxmind-updater/.env
 set +a
 
+python3 ./disk_guard.py
 ./downloader.py
 ./verify.py
 ./extract.py

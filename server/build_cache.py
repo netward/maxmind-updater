@@ -11,12 +11,13 @@ import sys
 
 from geobase_release import _atomic_write, _json_bytes, sha256
 from maxmind_data import country_source, datasets
+from disk_guard import require_space
 from release_retention import validate_manifest, read_json, directory, regular
 
 BASE = Path("/opt/maxmind-updater")
 CODE = Path(__file__).resolve().parent
 BUILDER = Path("/usr/local/bin/geoip")
-COMMON = ("build_cache.py", "geobase_release.py", "maxmind_data.py", "release_retention.py")
+COMMON = ("build_cache.py", "geobase_release.py", "maxmind_data.py", "release_retention.py", "disk_guard.py")
 CODE_FILES = {
     "geoip": COMMON + ("build_geoip_dat.py", "build_inputs.py", "generate_asn_groups.py"),
     "module": COMMON + ("generate_module.py",),
@@ -148,6 +149,8 @@ def run_cached(base, config, kind, inputs, build):
 
 def run_geoip(base, config):
     def build():
+        require_space(config, "before GeoIP generation", [(base / "generated/text", 0),
+                                                          (base / "generated/dat", 0)])
         for name in ("generate_asn_groups.py", "build_geoip_dat.py"):
             subprocess.run([sys.executable, str(base / name)], cwd=base, check=True)
     return run_cached(base, config, "geoip", geoip_inputs(base, config), build)

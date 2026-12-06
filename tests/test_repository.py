@@ -12,6 +12,7 @@ class RepositoryLayoutTests(unittest.TestCase):
             'server/config.yaml', 'server/bin/update-all.sh',
             'server/release_retention.py', 'docs/release-retention.md',
             'server/build_cache.py', 'docs/build-cache.md',
+            'server/disk_guard.py', 'docs/disk-guard.md',
             'client/resolve_manifest.py', 'docs/manifest-rollout.md',
             'server/.env.example', 'client/pull-geobase.sh',
             'client/.env.example', 'deploy/install-server.sh',
