@@ -58,7 +58,7 @@ def audit(left, right, family, field, match, tags, limit=10):
             gy = {"RU"} if y == "RU" else set()
         status, baseline = decide(lx, ly)
         counts[status] += size
-        if status != "agreement" and status != "unknown" and len(samples[status]) < limit:
+        if status != "agreement" and status != "unknown" and limit and len(samples[status]) < limit:
             sample = dict(range_info(family, start, end), maxmind=lx, ipinfo=ly,
                           baseline=baseline)
             if field == "asn":
