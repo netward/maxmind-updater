@@ -30,7 +30,10 @@ def _unique_keys(pairs: list[tuple[str, object]]) -> dict:
     return obj
 
 
-def parse_manifest(path: Path) -> tuple[str, int]:
+def parse_manifest(path: Path, kind: str = 'geoip') -> tuple[str, int]:
+    if kind not in ('geoip', 'module'):
+        raise ManifestError('Unsupported artifact kind')
+    max_size = MAX_GEOIP_BYTES if kind == 'geoip' else 16 * 1024 * 1024
     if not path.is_file() or not 0 < path.stat().st_size <= MAX_MANIFEST_BYTES:
         raise ManifestError("Missing, empty, or oversized latest.json")
     try:
@@ -53,7 +56,7 @@ def parse_manifest(path: Path) -> tuple[str, int]:
         raise ManifestError("Manifest version does not equal sha256")
 
     size = manifest.get("size_bytes")
-    if type(size) is not int or not 0 < size <= MAX_GEOIP_BYTES:
+    if type(size) is not int or not 0 < size <= max_size:
         raise ManifestError("Invalid manifest size_bytes")
     files = manifest.get("files")
     if not isinstance(files, dict):
@@ -62,6 +65,11 @@ def parse_manifest(path: Path) -> tuple[str, int]:
         "geoip": f"releases/{checksum}/geoip.dat",
         "sha256": f"releases/{checksum}/geoip.dat.sha256",
     }
+    if kind == "module":
+        required = {
+            "module": f"module-releases/{checksum}/module.txt",
+            "sha256": f"module-releases/{checksum}/module.txt.sha256",
+        }
     for key, relative in required.items():
         if files.get(key) != relative:
             raise ManifestError(f"Unexpected manifest files.{key} path")
@@ -69,11 +77,11 @@ def parse_manifest(path: Path) -> tuple[str, int]:
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        print("Usage: resolve_manifest.py <latest.json>", file=sys.stderr)
+    if len(sys.argv) not in (2, 3):
+        print("Usage: resolve_manifest.py <latest.json> [geoip|module]", file=sys.stderr)
         return 2
     try:
-        checksum, size = parse_manifest(Path(sys.argv[1]))
+        checksum, size = parse_manifest(Path(sys.argv[1]), sys.argv[2] if len(sys.argv) == 3 else 'geoip')
     except (ManifestError, OSError) as exc:
         print(f"GeoIP release manifest rejected: {exc}", file=sys.stderr)
         return 1

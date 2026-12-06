@@ -18,3 +18,5 @@ set +a
 ./extract.py
 ./generate_asn_groups.py
 ./build_geoip_dat.py
+
+./generate_module.py

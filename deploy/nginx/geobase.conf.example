@@ -30,7 +30,22 @@ server {
     location ^~ /releases/ {
         alias /opt/maxmind-updater/geobase/releases/;
         autoindex off;
-        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        add_header Cache-Control "private, max-age=31536000, immutable" always;
+    }
+    # Optional independent Shadowrocket module.
+    location = /module-latest.json {
+        alias /opt/maxmind-updater/geobase/module-latest.json;
+        add_header Cache-Control "no-store" always;
+    }
+    location = /module.txt {
+        alias /opt/maxmind-updater/geobase/module.txt;
+        default_type text/plain;
+        add_header Cache-Control "no-store" always;
+    }
+    location ~ "^/module-releases/([0-9a-f]{64})/(module\.txt|module\.txt\.sha256)$" {
+        alias /opt/maxmind-updater/geobase/module-releases/$1/$2;
+        default_type text/plain;
+        add_header Cache-Control "private, max-age=31536000, immutable";
     }
     location / {
         return 404;
