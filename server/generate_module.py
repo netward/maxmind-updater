@@ -262,14 +262,17 @@ def run(base: Path, config: dict) -> None:
     if country_source(config) != "maxmind":
         raise ValueError("RU module requires build.country_source: maxmind")
     root = Path(config["paths"]["output_geoip_path"]).parent
-    require_space(config, "before module source downloads", [(Path(tempfile.gettempdir()), 0)])
-    # Fresh sources per run, no partial source set or manual domain list.
-    with tempfile.TemporaryDirectory(prefix="mmu-ru-module-") as directory:
+    # Keep external datasets on the same managed private staging filesystem
+    # as CSV extraction; never require a large reserve on a small /tmp tmpfs.
+    work = base / "work"
+    require_space(config, "before module source downloads", [(work, MAX_SOURCE + 4096)])
+    work.mkdir(parents=True, mode=0o700, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".mmu-ru-module-", dir=work) as directory:
         stage = Path(directory)
         geosite = stage / "dlc.dat"
         ripe = stage / "delegated-ripencc"
         fetch_pair(GEOSITE_URL, ".sha256sum", "sha256", geosite)
-        require_space(config, "before RIPE download", [(stage, 0)])
+        require_space(config, "before RIPE download", [(stage, MAX_SOURCE + 4096)])
         fetch_pair(RIPE_URL, ".md5", "md5", ripe)
         inputs = csv_inputs(base, config)
         inputs.update({"geosite": geosite, "ripe": ripe})

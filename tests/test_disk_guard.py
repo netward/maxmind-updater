@@ -54,6 +54,18 @@ class DiskGuardTests(unittest.TestCase):
             self.assertEqual(existing_parent(path), Path(temp))
             self.assertFalse(path.parent.exists())
 
+    def test_preflight_module_uses_managed_work_not_system_tmp(self):
+        from disk_guard import preflight
+        base = Path("/managed")
+        config = {"paths": {"output_geoip_path": "/managed/geobase/geoip.dat"},
+                  "module": {"enabled": True}}
+        with patch("disk_guard.require_space") as check:
+            preflight(base, config)
+        requests = check.call_args.args[2]
+        self.assertIn((base / "work", 0), requests)
+        self.assertIn((base / "geobase/module-releases", 0), requests)
+        self.assertTrue(all(path.is_relative_to(base) for path, _ in requests))
+
     def test_available_not_reserved_blocks(self):
         from types import SimpleNamespace
         from disk_guard import filesystem

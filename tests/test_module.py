@@ -179,6 +179,21 @@ class ModuleTests(unittest.TestCase):
                 run(self.root, config)
                 self.assertEqual(renderer.call_count, 2)
 
+    def test_module_sources_stage_under_private_work(self):
+        out = self.root / "geobase"
+        out.mkdir()
+        config = {"module": {"enabled": True}, "build": {"country_source": "maxmind"},
+                  "paths": {"output_geoip_path": str(out / "geoip.dat")}}
+        targets = []
+        def fake(url, suffix, algorithm, target):
+            targets.append(target)
+            self.assertTrue(target.is_relative_to(self.root / "work"))
+            shutil.copyfile(self.geo if algorithm == "sha256" else self.ripe, target)
+        with patch("generate_module.fetch_pair", side_effect=fake):
+            run(self.root, config)
+        self.assertEqual(len(targets), 2)
+        self.assertTrue(all(not path.exists() for path in targets))
+
     def test_source_checksum(self):
         target = self.root / "download"
         body = b"sample"

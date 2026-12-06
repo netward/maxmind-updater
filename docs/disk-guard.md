@@ -16,7 +16,9 @@ Each distinct filesystem has its own reserve; anticipated simultaneous
 writes on the same filesystem are summed.
 
 The normal pipeline checks download, work, current, generation, publication
-and (when enabled) module temporary paths before acquiring sources. There are
+and (when enabled) module release paths before acquiring sources. GeoSite and
+RIPE are staged in the private work/ directory, not the system /tmp; each
+source request budgets its configured maximum payload plus checksum. There are
 additional checks before each MaxMind request, before module downloads, before
 CSV extraction and activation, before GeoIP generation and before each
 publication. CSV extraction budgets the validated ZIP members' uncompressed

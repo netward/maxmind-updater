@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
-import tempfile
 
 MIB = 1024 * 1024
 BASE = Path("/opt/maxmind-updater")
@@ -92,7 +91,7 @@ def preflight(base, config):
     requests += [(output.parent, 0), (output.parent / "releases", 0)]
     if config.get("module", {}).get("enabled", False):
         requests += [(output.parent / "module-releases", 0),
-                     (Path(tempfile.gettempdir()), 0)]
+                     (base / "work", 0)]
     require_space(config, "preflight", requests)
 
 
