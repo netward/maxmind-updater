@@ -51,9 +51,6 @@ groups:
       - "Meta"
       - "Facebook"
 
-# Optional Shadowrocket export; existing installations remain disabled.
+# Optional Shadowrocket export: .ru and geolocated MaxMind RU networks only.
 module:
   enabled: false
-  template_path: "/opt/maxmind-updater/base/module-template.txt"
-  # Explicit opt-in; ASN ranges route via PROXY before the Russian IP whitelist.
-  proxy_asn_groups: []

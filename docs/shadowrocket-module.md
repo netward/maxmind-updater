@@ -5,27 +5,24 @@ servers and clients remain unchanged until explicitly enabled.
 
 ## Server
 
-Install the supplied operator-owned rule-only Shadowrocket module as
-/opt/maxmind-updater/base/module-template.txt (UTF-8). Keep this file local:
-it is not part of the public Git repository. The generator preserves rule
-order, exact IP whitelist, explicit domain and IP exceptions, no-resolve,
-and final GEOIP,RU,DIRECT. It does not derive domains from MaxMind.
-
 Add to the existing config.yaml (do not replace other settings):
 
     module:
       enabled: true
-      template_path: "/opt/maxmind-updater/base/module-template.txt"
-      proxy_asn_groups: []
 
-An empty list preserves the template rules. To opt in to dynamically generated
-IPv4/IPv6 ranges, set proxy_asn_groups: [telegram] (only if that group exists
-in the current server groups configuration). Additional group names can be
-selected explicitly. These ranges are added after private networks and
-explicit foreign IP rules, before the original Russian IPv4 whitelist.
-Earlier domain rules retain priority. A selected ASN may host unrelated
-services: broad groups such as Amazon and Cloudflare should not be enabled
-indiscriminately. No automatic expansion of the Russian IP whitelist occurs.
+Requires build.country_source: maxmind. No template or ASN groups are needed.
+The generator reads the freshly extracted GeoLite2 Country Locations-en and
+Blocks-IPv4/IPv6 CSVs. It selects only networks whose geoname_id maps to RU,
+not the registered or represented country. Adjacent and overlapping networks
+are collapsed without adding IP addresses. Both families must be nonempty.
+
+The module contains one DOMAIN-SUFFIX,ru,DIRECT and explicit
+IP-CIDR/IP-CIDR6 DIRECT,no-resolve rules. No other domain suffixes, PROXY,
+GEOIP or FINAL rules are added; unmatched traffic follows the client's
+existing configuration. no-resolve does not trigger DNS solely to match IP
+rules; these rules apply to IP destinations or already available addresses.
+The .ru suffix covers all .ru subdomains, not .su or .рф. MaxMind does not
+enumerate domain names and geolocation is an estimate.
 
 The existing update-all.sh calls generate_module.py after successful GeoIP
 publication. A failed module build leaves its last valid release intact and
@@ -84,5 +81,5 @@ on the client.
 Run python3 -m unittest discover -s tests -v.
 Deploy first to a test host, verify the authenticated module manifest and
 its pinned SHA256, then update one client with INSTALL_MODULE=true.
-Automatic tests use synthetic templates and mock curl/systemctl, not the
+Automatic tests use synthetic Country CSV fixtures and mock curl/systemctl, not the
 operator's actual VPS or Shadowrocket.

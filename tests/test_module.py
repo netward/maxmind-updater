@@ -1,4 +1,5 @@
-"""Offline tests for the independent Shadowrocket artifact."""
+"""Offline tests for strict RU-only Shadowrocket exports."""
+import ipaddress
 import json
 from pathlib import Path
 import sys
@@ -6,7 +7,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
-from generate_module import MARKER, render, publish_module
+from generate_module import render, publish_module, run
 
 
 class ModuleTests(unittest.TestCase):
@@ -14,47 +15,78 @@ class ModuleTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        self.template = self.root / "template.txt"
-        self.original = (
-            "#!name=Traffic Rules\n#!desc=Test\n[Rule]\n"
-            "DOMAIN-SUFFIX,example.org,PROXY\n"
-            "DOMAIN-SUFFIX,example.ru,DIRECT\n"
-            "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve\n"
-            + MARKER + "\n"
-            "IP-CIDR,192.0.2.1/32,DIRECT,no-resolve\n"
-            "GEOIP,RU,DIRECT\n"
-        )
-        self.template.write_text(self.original)
-        self.groups = self.root / "text"
-        self.groups.mkdir()
+        self.country = self.root / "current/country"
+        self.country.mkdir(parents=True)
+        self.locations = self.country / "GeoLite2-Country-Locations-en.csv"
+        self.locations.write_text("geoname_id,country_iso_code\n1,RU\n2,US\n3,RU\n")
+        self.v4 = self.country / "GeoLite2-Country-Blocks-IPv4.csv"
+        self.v6 = self.country / "GeoLite2-Country-Blocks-IPv6.csv"
+        self.header = "network,geoname_id,registered_country_geoname_id,represented_country_geoname_id\n"
+        self.v4.write_text(self.header +
+            "192.0.2.0/25,1,2,\n"
+            "192.0.2.128/25,3,2,\n"
+            "198.51.100.0/24,2,1,1\n"
+            "203.0.113.0/24,,1,\n"
+            "192.0.2.0/25,1,2,\n")
+        self.v6.write_text(self.header + "2001:db8::/48,1,2,\n2001:db8:1::/48,2,1,\n")
 
-    def test_static_template_unchanged(self):
-        self.assertEqual(render(self.template, self.groups, []), self.original.encode())
+    def test_only_ru_domain_and_exact_geolocated_networks(self):
+        rules = [line for line in render(self.country).decode().splitlines()
+                 if line and not line.startswith("#") and line != "[Rule]"]
+        self.assertEqual(rules, [
+            "DOMAIN-SUFFIX,ru,DIRECT",
+            "IP-CIDR,192.0.2.0/24,DIRECT,no-resolve",
+            "IP-CIDR6,2001:db8::/48,DIRECT,no-resolve",
+        ])
 
-    def test_dynamic_dual_stack_order_and_deduplication(self):
-        (self.groups / "telegram.txt").write_text("198.51.100.0/25\n198.51.100.128/25\n2001:db8::/32\n")
-        output = render(self.template, self.groups, ["telegram"]).decode()
-        rule = "IP-CIDR,198.51.100.0/24,PROXY,no-resolve"
-        self.assertIn(rule, output)
-        self.assertIn("IP-CIDR6,2001:db8::/32,PROXY,no-resolve", output)
-        self.assertLess(output.index("10.0.0.0/8"), output.index(rule))
-        self.assertLess(output.index(rule), output.index(MARKER))
-        self.assertTrue(output.endswith("GEOIP,RU,DIRECT\n"))
+    def test_order_independent_deterministic_output(self):
+        first = render(self.country)
+        lines = self.v4.read_text().splitlines()
+        self.v4.write_text("\n".join([lines[0], *reversed(lines[1:])]) + "\n")
+        self.assertEqual(first, render(self.country))
 
-    def test_missing_group_fails(self):
+    def test_missing_ru_location_fails(self):
+        self.locations.write_text("geoname_id,country_iso_code\n2,US\n")
         with self.assertRaises(ValueError):
-            render(self.template, self.groups, ["missing"])
+            render(self.country)
 
-    def test_invalid_template_fails(self):
-        self.template.write_text(self.original.replace("GEOIP,RU,DIRECT", "FINAL,PROXY"))
+    def test_empty_family_fails(self):
+        self.v6.write_text(self.header + "2001:db8:1::/48,2,1,\n")
         with self.assertRaises(ValueError):
-            render(self.template, self.groups, [])
+            render(self.country)
+
+    def test_wrong_family_and_invalid_cidr_fail(self):
+        for net in ("2001:db8::/48", "192.0.2.1/24", "0.0.0.0/0"):
+            with self.subTest(net=net):
+                self.v4.write_text(self.header + f"{net},1,2,\n")
+                with self.assertRaises(ValueError):
+                    render(self.country)
+
+    def test_missing_csv_columns_fail(self):
+        self.v4.write_text("network,registered_country_geoname_id\n192.0.2.0/24,1\n")
+        with self.assertRaises(ValueError):
+            render(self.country)
+
+    def test_no_expansion_over_gap(self):
+        self.v4.write_text(self.header + "192.0.2.0/26,1,2,\n192.0.2.128/26,1,2,\n")
+        result = render(self.country).decode()
+        self.assertIn("IP-CIDR,192.0.2.0/26,DIRECT,no-resolve", result)
+        self.assertIn("IP-CIDR,192.0.2.128/26,DIRECT,no-resolve", result)
+        self.assertNotIn("192.0.2.0/24", result)
+
+    def test_disabled_module_does_nothing(self):
+        run(self.root, {})
+        self.assertFalse((self.root / "geobase").exists())
+
+    def test_stale_country_source_rejected(self):
+        with self.assertRaises(ValueError):
+            run(self.root, {"module": {"enabled": True}, "build": {"country_source": "none"}})
 
     def test_module_release_is_independent_and_reusable(self):
         output = self.root / "geobase"
         output.mkdir()
         (output / "latest.json").write_text("geoip manifest")
-        data = render(self.template, self.groups, [])
+        data = render(self.country)
         first = publish_module(data, output)
         second = publish_module(data, output)
         self.assertEqual(first, second)
@@ -64,6 +96,18 @@ class ModuleTests(unittest.TestCase):
         third = publish_module(data + b"# comment\n", output)
         self.assertNotEqual(first["sha256"], third["sha256"])
         self.assertEqual((output / first["files"]["module"]).read_bytes(), data)
+
+    def test_generation_failure_does_not_replace_manifest(self):
+        root = self.root / "geobase"
+        root.mkdir()
+        config = {"module": {"enabled": True}, "build": {"country_source": "maxmind"},
+                  "paths": {"output_geoip_path": str(root / "geoip.dat")}}
+        run(self.root, config)
+        first = (root / "module-latest.json").read_bytes()
+        self.v6.write_text(self.header)
+        with self.assertRaises(ValueError):
+            run(self.root, config)
+        self.assertEqual((root / "module-latest.json").read_bytes(), first)
 
 
 if __name__ == "__main__":

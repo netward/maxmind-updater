@@ -1,83 +1,72 @@
 #!/usr/bin/env python3
-"""Generate a Shadowrocket module from a locally supplied, ordered template.
-
-The operator owns domain rules and explicit IP exceptions. MaxMind ASN
-networks are added only for explicitly selected groups, before section 07.
-The module has its own content-addressed release, independent of geoip.dat.
-"""
+"""Export only .ru domains and MaxMind geolocated RU IPv4/IPv6 ranges."""
 from __future__ import annotations
 
+import csv
 import hashlib
 import ipaddress
 import json
 import os
 from pathlib import Path
-import re
 import tempfile
 from datetime import datetime, timezone
 
 from geobase_release import _atomic_write, _json_bytes
+from maxmind_data import country_source
 
 MAX_BYTES = 16 * 1024 * 1024
-MARKER = "# 07. Original Russian whitelist IP ranges (exact IPv4 union)"
 
 
-def render(template: Path, text_dir: Path, groups: list[str]) -> bytes:
-    if not isinstance(groups, list) or not all(
-        isinstance(g, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,79}", g)
-        for g in groups
-    ) or len(set(groups)) != len(groups):
-        raise ValueError("module.proxy_asn_groups must contain unique ASN group names")
-    if not template.is_file() or not 0 < template.stat().st_size <= MAX_BYTES:
-        raise ValueError("Missing, empty or oversized Shadowrocket template")
-    lines = template.read_text(encoding="utf-8-sig").splitlines()
-    if not lines or not lines[0].startswith("#!name=") or lines.count("[Rule]") != 1:
-        raise ValueError("Expected Shadowrocket module header and one [Rule] section")
-    if lines.count(MARKER) != 1:
-        raise ValueError("Expected exactly one section 07 insertion marker")
-    if any(line.startswith("[") and line != "[Rule]" for line in lines):
-        raise ValueError("Only rule-only Shadowrocket templates are supported")
-    if next((line for line in reversed(lines) if line and not line.startswith("#")), "") != "GEOIP,RU,DIRECT":
-        raise ValueError("Expected GEOIP,RU,DIRECT as the final fallback rule")
-    for line in lines:
-        if not line or line.startswith("#") or line == "[Rule]":
-            continue
-        parts = line.split(",")
-        if len(parts) < 3 or parts[2] not in ("DIRECT", "PROXY"):
-            raise ValueError(f"Unsupported template rule: {line[:100]}")
-        if parts[0] in ("IP-CIDR", "IP-CIDR6"):
-            net = ipaddress.ip_network(parts[1], strict=True)
-            if net.version != (4 if parts[0] == "IP-CIDR" else 6):
-                raise ValueError("IP rule family mismatch")
-            if parts[3:] != ["no-resolve"]:
-                raise ValueError("IP rules must use no-resolve")
-        elif parts[0] not in ("DOMAIN", "DOMAIN-SUFFIX", "USER-AGENT", "GEOIP") or len(parts) != 3:
-            raise ValueError(f"Unsupported template rule: {line[:100]}")
+def rows(path: Path, required: set[str]):
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        if not required.issubset(reader.fieldnames or []):
+            raise ValueError(f"Missing columns in {path.name}")
+        yield from reader
 
-    if groups:
-        index = lines.index(MARKER)
-        seen = set(lines)
-        extra = ["# Automatically generated MaxMind ASN PROXY ranges"]
-        networks = {4: set(), 6: set()}
-        for group in groups:
-            path = text_dir / f"{group}.txt"
-            if not path.is_file():
-                raise ValueError(f"Missing generated ASN group: {group}")
-            group_nets = [ipaddress.ip_network(value, strict=True)
-                          for value in path.read_text(encoding="utf-8").splitlines()
-                          if value.strip()]
-            if not group_nets or any(net.prefixlen == 0 for net in group_nets):
-                raise ValueError(f"Empty or unsafe ASN group: {group}")
-            for net in group_nets:
-                networks[net.version].add(net)
-        for version in (4, 6):
-            kind = "IP-CIDR" if version == 4 else "IP-CIDR6"
-            for net in ipaddress.collapse_addresses(networks[version]):
-                rule = f"{kind},{net},PROXY,no-resolve"
-                if rule not in seen:
-                    extra.append(rule)
-        lines[index:index] = extra + [""]
-    result = ("\n".join(lines) + "\n").encode("utf-8")
+
+def render(country_dir: Path) -> bytes:
+    locations = country_dir / "GeoLite2-Country-Locations-en.csv"
+    ru_ids = set()
+    for row in rows(locations, {"geoname_id", "country_iso_code"}):
+        if row["country_iso_code"] == "RU":
+            identifier = row["geoname_id"]
+            if not identifier or not identifier.isdecimal():
+                raise ValueError("Invalid RU geoname_id")
+            ru_ids.add(identifier)
+    if not ru_ids:
+        raise ValueError("No RU country locations")
+
+    lines = [
+        "#!name=RU DIRECT",
+        "#!desc=Russian .ru domains and MaxMind GeoLite2 Country RU networks",
+        "",
+        "[Rule]",
+        "DOMAIN-SUFFIX,ru,DIRECT",
+        "",
+    ]
+    for version in (4, 6):
+        path = country_dir / f"GeoLite2-Country-Blocks-IPv{version}.csv"
+        networks = set()
+        for row in rows(path, {"network", "geoname_id"}):
+            # Registration and represented country are not geolocation.
+            if row["geoname_id"] not in ru_ids:
+                continue
+            net = ipaddress.ip_network(row["network"], strict=True)
+            if net.version != version or net.prefixlen == 0:
+                raise ValueError(f"Invalid RU network in {path.name}")
+            networks.add(net)
+        if not networks:
+            raise ValueError(f"No RU IPv{version} networks; refusing incomplete module")
+        collapsed = list(ipaddress.collapse_addresses(networks))
+        if any(net.prefixlen == 0 for net in collapsed):
+            raise ValueError("RU networks unexpectedly cover the entire address family")
+        kind = "IP-CIDR" if version == 4 else "IP-CIDR6"
+        lines.append(f"# MaxMind RU IPv{version}")
+        lines.extend(f"{kind},{net},DIRECT,no-resolve" for net in collapsed)
+        lines.append("")
+        print(f"Module RU IPv{version}: {len(networks)} input CIDRs, {len(collapsed)} output CIDRs")
+    result = ("\n".join(lines).rstrip() + "\n").encode("utf-8")
     if len(result) > MAX_BYTES:
         raise ValueError("Generated module exceeds 16 MiB")
     return result
@@ -129,11 +118,10 @@ def run(base: Path, config: dict) -> None:
         raise ValueError("module.enabled must be a YAML boolean")
     if not options.get("enabled", False):
         return
-    template = Path(options.get("template_path", str(base / "base/module-template.txt")))
-    if not template.is_absolute():
-        raise ValueError("module.template_path must be absolute")
+    if country_source(config) != "maxmind":
+        raise ValueError("RU module requires build.country_source: maxmind")
     root = Path(config["paths"]["output_geoip_path"]).parent
-    content = render(template, base / "generated/text", options.get("proxy_asn_groups", []))
+    content = render(base / "current/country")
     publish_module(content, root)
 
 
