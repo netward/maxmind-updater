@@ -16,8 +16,7 @@ set +a
 ./downloader.py
 ./verify.py
 ./extract.py
-./generate_asn_groups.py
-./build_geoip_dat.py
+python3 ./build_cache.py
 
 ./generate_module.py
 

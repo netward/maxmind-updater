@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 
 from geobase_release import _atomic_write, _json_bytes, _fields
 from maxmind_data import country_source
+from build_cache import run_cached, csv_inputs
 
 MAX_BYTES = 16 * 1024 * 1024
 MAX_SOURCE = 128 * 1024 * 1024
@@ -264,8 +265,10 @@ def run(base: Path, config: dict) -> None:
         ripe = stage / "delegated-ripencc"
         fetch_pair(GEOSITE_URL, ".sha256sum", "sha256", geosite)
         fetch_pair(RIPE_URL, ".md5", "md5", ripe)
-        content = render(base / "current/country", base / "current/data", geosite, ripe)
-    publish_module(content, root)
+        inputs = csv_inputs(base, config)
+        inputs.update({"geosite": geosite, "ripe": ripe})
+        run_cached(base, config, "module", inputs, lambda: publish_module(
+            render(base / "current/country", base / "current/data", geosite, ripe), root))
 
 
 if __name__ == "__main__":
