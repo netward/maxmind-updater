@@ -105,7 +105,7 @@ def bgp_lookup(db, family, ip):
         raise ValueError("Wrong BGP sample family")
     bits = addr.max_prefixlen
     n = int(addr)
-    for length in range(bits, -1, -1):
+    for length in range(bits, 0, -1):
         start = (n >> (bits - length)) << (bits - length)
         end = start + (1 << (bits - length)) - 1
         records = db.execute(

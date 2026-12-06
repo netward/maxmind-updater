@@ -51,7 +51,7 @@ class ReconcileTests(unittest.TestCase):
         self.addCleanup(db.close)
         db.execute("CREATE TABLE evidence (family,ip_start,ip_end,prefix_length,origin_groups)")
         for prefix,origins in [("192.0.2.0/24","[[1]]"),("192.0.2.0/25","[[2]]"),
-                               ("192.0.2.0/25","[[3,4]]"),("2001:db8::/32","[[5]]")]:
+                               ("192.0.2.0/25","[[3,4]]"),("2001:db8::/32","[[5]]"),("0.0.0.0/0","[[99]]"),("::/0","[[99]]")]:
             n=ipaddress.ip_network(prefix)
             db.execute("INSERT INTO evidence VALUES (?,?,?,?,?)",
                        (n.version,n.network_address.packed,n.broadcast_address.packed,n.prefixlen,origins))
@@ -59,6 +59,7 @@ class ReconcileTests(unittest.TestCase):
                          {"prefix":"192.0.2.0/25","origin_groups":[[2],[3,4]]})
         self.assertEqual(bgp_lookup(db,6,"2001:db8::1")["origin_groups"],[[5]])
         self.assertIsNone(bgp_lookup(db,4,"198.51.100.1"))
+        self.assertIsNone(bgp_lookup(db,6,"2001:db9::1"))
 
 if __name__ == "__main__":
     unittest.main()

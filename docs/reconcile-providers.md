@@ -31,3 +31,5 @@ This is a diagnostic report, not a full merged database. No timer changes,
 no export of derived rules, no automatic promotion of IPinfo candidates.
 Next: inspect conflicts and validate entity aliases, define source freshness
 and licensing gates, then test a separately generated candidate artifact.
+
+Default routes (/0) are excluded from sample origin lookups in both families.
