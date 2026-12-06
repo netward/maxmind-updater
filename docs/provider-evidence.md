@@ -54,3 +54,5 @@ Never union country prefixes from competing datasets indiscriminately:
 compare overlapping intervals, keep geolocation separate from registration
 and BGP origin, mark disagreement, preserve provenance and measure routing
 false positives. No licensed data is included in this repository.
+
+Authenticated IPinfo synchronization and single 2IP diagnostics: see [provider fetch](provider-fetch.md).
