@@ -60,3 +60,7 @@ retention:
   enabled: false
   keep_last: 7
   min_age_hours: 48
+
+# Reuse a build only when its input fingerprint and published output match.
+build_cache:
+  enabled: true

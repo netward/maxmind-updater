@@ -160,6 +160,25 @@ class ModuleTests(unittest.TestCase):
                 run(self.root, config)
         self.assertEqual((out / "module-latest.json").read_bytes(), first)
 
+    def test_module_cache_skips_render_but_refreshes_sources(self):
+        out = self.root / "geobase"
+        out.mkdir()
+        config = {"module": {"enabled": True}, "build": {"country_source": "maxmind"},
+                  "paths": {"output_geoip_path": str(out / "geoip.dat")}}
+        def fake(url, suffix, algorithm, target):
+            shutil.copyfile(self.geo if algorithm == "sha256" else self.ripe, target)
+        with patch("generate_module.fetch_pair", side_effect=fake) as fetch:
+            with patch("generate_module.render", wraps=render) as renderer:
+                run(self.root, config)
+                run(self.root, config)
+                self.assertEqual(fetch.call_count, 4)
+                self.assertEqual(renderer.call_count, 1)
+                # Change an external source, retaining valid inputs.
+                with self.ripe.open("a") as stream:
+                    stream.write("ripencc|RU|asn|64503|1|20260101|assigned|id\n")
+                run(self.root, config)
+                self.assertEqual(renderer.call_count, 2)
+
     def test_source_checksum(self):
         target = self.root / "download"
         body = b"sample"

@@ -88,3 +88,7 @@ This product includes GeoLite Data created by MaxMind, available from https://ww
 ### Optional release retention (P1)
 
 See [release retention](docs/release-retention.md) for opt-in cleanup and dry runs.
+
+### Build fingerprint cache (P1)
+
+See [build cache](docs/build-cache.md) for conditional server builds and recovery.
