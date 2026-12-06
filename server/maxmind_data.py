@@ -16,6 +16,8 @@ import subprocess
 import tempfile
 import zipfile
 
+from disk_guard import require_space
+
 
 ASN_EDITION = "GeoLite2-ASN-CSV"
 COUNTRY_EDITION = "GeoLite2-Country-CSV"
@@ -108,6 +110,7 @@ def download_datasets(base: Path, config: dict, account: str, license_key: str) 
         raise ValueError("MAXMIND_ACCOUNT_ID and MAXMIND_LICENSE_KEY are required")
     sources = datasets(config)
     downloads = base / "downloads"
+    require_space(config, "before MaxMind downloads", [(downloads, 0)])
     downloads.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory(prefix=".maxmind-", dir=downloads) as temp:
@@ -118,6 +121,7 @@ def download_datasets(base: Path, config: dict, account: str, license_key: str) 
         auth.chmod(0o600)
         for edition, url, sha_url, _, _ in sources:
             for source_url, suffix in ((url, ".zip"), (sha_url, ".zip.sha256")):
+                require_space(config, f"before {edition}{suffix}", [(downloads, 0)])
                 subprocess.run([
                     "curl", "--fail", "--show-error", "--silent", "--location",
                     "--retry", "3", "--retry-delay", "3",
@@ -136,25 +140,29 @@ def download_datasets(base: Path, config: dict, account: str, license_key: str) 
     print("Downloaded and verified: " + ", ".join(source[0] for source in sources))
 
 
+def _known_members(container, edition, filenames):
+    members = {}
+    for member in container.infolist():
+        if member.is_dir():
+            continue
+        parts = Path(member.filename).parts
+        if (len(parts) != 2 or not parts[0].startswith(edition + "_")
+                or parts[1] not in filenames):
+            continue
+        if parts[1] in members:
+            raise ValueError(f"Duplicate CSV in {edition}: {parts[1]}")
+        if member.file_size > MAX_UNCOMPRESSED_FILE:
+            raise ValueError(f"Too large CSV member: {parts[1]}")
+        members[parts[1]] = member
+    if set(members) != set(filenames):
+        raise ValueError(f"{edition} archive missing: {sorted(set(filenames) - set(members))}")
+    return members
+
+
 def _extract_known_files(archive: Path, edition: str, filenames: tuple[str, ...], output: Path) -> None:
     output.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(archive) as container:
-        members = {}
-        for member in container.infolist():
-            if member.is_dir():
-                continue
-            parts = Path(member.filename).parts
-            if (len(parts) != 2 or not parts[0].startswith(edition + "_")
-                    or parts[1] not in filenames):
-                continue
-            if parts[1] in members:
-                raise ValueError(f"Duplicate CSV in {edition}: {parts[1]}")
-            if member.file_size > MAX_UNCOMPRESSED_FILE:
-                raise ValueError(f"Too large CSV member: {parts[1]}")
-            members[parts[1]] = member
-
-        if set(members) != set(filenames):
-            raise ValueError(f"{edition} archive missing: {sorted(set(filenames) - set(members))}")
+        members = _known_members(container, edition, filenames)
         for name in filenames:
             with container.open(members[name]) as source, (output / name).open("wb") as dest:
                 shutil.copyfileobj(source, dest, 1024 * 1024)
@@ -177,13 +185,22 @@ def extract_downloads(base: Path, config: dict) -> None:
     sources = datasets(config)
     verify_downloads(base, config)
     current = base / "current"
-    current.mkdir(parents=True, exist_ok=True)
     work = base / "work"
+    # ZIP metadata is checked against the same member allowlist and size
+    # limits used during extraction. Existing CSVs remain in place.
+    expected = 0
+    for edition, _, _, names, _ in sources:
+        with zipfile.ZipFile(base / "downloads" / f"{edition}.zip") as archive:
+            expected += sum(member.file_size for member in
+                            _known_members(archive, edition, names).values())
+    require_space(config, "before CSV extraction", [(work, expected), (current, 0)])
+    current.mkdir(parents=True, exist_ok=True)
     work.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".extract-", dir=work) as temp:
         stage = Path(temp)
         for edition, _, _, names, subdir in sources:
             _extract_known_files(base / "downloads" / f"{edition}.zip", edition, names, stage / subdir)
+        require_space(config, "before CSV activation", [(current, 0), (work, 0)])
         # Prepare all datasets before modifying the current input directories.
         backups = []
         committed = []

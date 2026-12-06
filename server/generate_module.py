@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from geobase_release import _atomic_write, _json_bytes, _fields
 from maxmind_data import country_source
 from build_cache import run_cached, csv_inputs
+from disk_guard import require_space, MIB
 
 MAX_BYTES = 16 * 1024 * 1024
 MAX_SOURCE = 128 * 1024 * 1024
@@ -208,9 +209,12 @@ def render(country_dir: Path, asn_dir: Path, geosite: Path, ripe: Path) -> bytes
     return result
 
 
-def publish_module(content: bytes, root: Path) -> dict:
+def publish_module(content: bytes, root: Path, config: dict | None = None) -> dict:
     checksum = hashlib.sha256(content).hexdigest()
     releases = root / "module-releases"
+    require_space(config if config is not None else {}, "before module publication", [
+        (releases, len(content) + MIB), (root, len(content) + MIB),
+    ])
     releases.mkdir(parents=True, exist_ok=True)
     os.chmod(releases, 0o755)
     release = releases / checksum
@@ -258,17 +262,19 @@ def run(base: Path, config: dict) -> None:
     if country_source(config) != "maxmind":
         raise ValueError("RU module requires build.country_source: maxmind")
     root = Path(config["paths"]["output_geoip_path"]).parent
+    require_space(config, "before module source downloads", [(Path(tempfile.gettempdir()), 0)])
     # Fresh sources per run, no partial source set or manual domain list.
     with tempfile.TemporaryDirectory(prefix="mmu-ru-module-") as directory:
         stage = Path(directory)
         geosite = stage / "dlc.dat"
         ripe = stage / "delegated-ripencc"
         fetch_pair(GEOSITE_URL, ".sha256sum", "sha256", geosite)
+        require_space(config, "before RIPE download", [(stage, 0)])
         fetch_pair(RIPE_URL, ".md5", "md5", ripe)
         inputs = csv_inputs(base, config)
         inputs.update({"geosite": geosite, "ripe": ripe})
         run_cached(base, config, "module", inputs, lambda: publish_module(
-            render(base / "current/country", base / "current/data", geosite, ripe), root))
+            render(base / "current/country", base / "current/data", geosite, ripe), root, config))
 
 
 if __name__ == "__main__":
