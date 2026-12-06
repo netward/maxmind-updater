@@ -118,27 +118,32 @@ def coalesce(records):
         yield prev
 
 
-def segments(left, right):
+def interval_segments(left, right):
     """Linear two-pointer partition of the union; None indicates absent row."""
     a, b = iter(coalesce(left)), iter(coalesce(right))
     x, y = next(a, None), next(b, None)
     while x is not None or y is not None:
         if y is None or (x is not None and x[1] < y[0]):
-            yield x[1] - x[0] + 1, x[2], None
+            yield x[0], x[1], x[2], None
             x = next(a, None)
         elif x is None or y[1] < x[0]:
-            yield y[1] - y[0] + 1, None, y[2]
+            yield y[0], y[1], None, y[2]
             y = next(b, None)
         else:
             start = max(x[0], y[0])
             if x[0] < start:
-                yield start - x[0], x[2], None
+                yield x[0], start - 1, x[2], None
             if y[0] < start:
-                yield start - y[0], None, y[2]
+                yield y[0], start - 1, None, y[2]
             end = min(x[1], y[1])
-            yield end - start + 1, x[2], y[2]
+            yield start, end, x[2], y[2]
             x = next(a, None) if x[1] == end else (end+1, x[1], x[2])
             y = next(b, None) if y[1] == end else (end+1, y[1], y[2])
+
+
+def segments(left, right):
+    for start, end, x, y in interval_segments(left, right):
+        yield end - start + 1, x, y
 
 
 def coverage(counter):
