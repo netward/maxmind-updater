@@ -98,3 +98,7 @@ Deploy first to a test host, verify the authenticated module manifest and
 its pinned SHA256, then update one client with INSTALL_MODULE=true.
 Automatic tests use synthetic Country/ASN CSV, RIPE and GeoSite fixtures and mock curl/systemctl, not the
 operator's actual VPS or Shadowrocket.
+
+P1 optimization: a local module with the same SHA256 and size as the
+validated manifest requires only the manifest HTTP request; changed or
+missing modules still receive the full immutable checksum validation.
