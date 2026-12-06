@@ -38,3 +38,10 @@ persistent 2IP response storage. No bulk collection, automatic retries,
 monthly scheduler or routing changes. Each call consumes the applicable
 provider quota; account limits and any charges must be checked by the
 operator. Systematic collection requires provider permission.
+
+Progress logs show the download size every five seconds when downloading the
+full IPinfo payload, imported row counts, index phases and final publication.
+Logs contain no token, raw provider body or request URL. A code fingerprint
+change (including logging-only changes) intentionally triggers one reimport.
+A zero IPv6 prefix count in a 2IP ASN response is only a count of the returned
+prefix array, not proof that the ASN has no IPv6 routes.

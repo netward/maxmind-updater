@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import sqlite3
 import tempfile
+import time
 from datetime import datetime, timezone
 
 SOURCES = {
@@ -144,6 +145,8 @@ def import_source(source, input_path, output_path, expected=None, allow_unverifi
         """)
         count = 0
         batch = []
+        started = last_report = time.monotonic()
+        print(f"Import {source}: reading records", flush=True)
         opener = gzip.open if input_path.name.endswith(".gz") else open
         with opener(input_path, "rt", encoding="utf-8-sig", newline="") as stream:
             for record in rows(source, stream):
@@ -154,6 +157,10 @@ def import_source(source, input_path, output_path, expected=None, allow_unverifi
                 if len(batch) == 10000:
                     db.executemany("INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?,?)", batch)
                     batch.clear()
+                    now = time.monotonic()
+                    if now - last_report >= 5 or count % 250000 == 0:
+                        print(f"Import {source}: {count:,} rows; {now - started:.1f}s elapsed", flush=True)
+                        last_report = now
             if batch:
                 db.executemany("INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?,?)", batch)
         if count == 0:
@@ -164,9 +171,25 @@ def import_source(source, input_path, output_path, expected=None, allow_unverifi
         db.execute("INSERT INTO dataset VALUES (?,?,?,?,?,?,?,?,?)", (
             source, url, license_name, semantics, digest, int(expected is not None),
             datetime.now(timezone.utc).isoformat(), count, 1))
+        print(f"Import {source}: {count:,} rows read; building address index", flush=True)
+        phase = "address index"
+        last_report = time.monotonic()
+        def report_sqlite():
+            nonlocal last_report
+            now = time.monotonic()
+            if now - last_report >= 5:
+                print(f"Import {source}: {phase}; {now - started:.1f}s elapsed", flush=True)
+                last_report = now
+            return 0
+        db.set_progress_handler(report_sqlite, 100000)
         db.execute("CREATE INDEX evidence_start ON evidence(family, ip_start)")
+        phase = "ASN index"
+        print(f"Import {source}: building ASN index", flush=True)
         db.execute("CREATE INDEX evidence_asn ON evidence(asn)")
+        phase = "commit"
+        print(f"Import {source}: committing SQLite transaction", flush=True)
         db.commit()
+        db.set_progress_handler(None, 0)
         db.close()
         db = None
         # A non-replace import must not clobber an output created concurrently.

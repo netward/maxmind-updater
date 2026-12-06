@@ -13,6 +13,8 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import threading
+import time
 from urllib.parse import quote
 
 from import_evidence import import_source, checksum, HEX, asn, country
@@ -42,6 +44,21 @@ def fetch(url, token_name, destination, limit, follow=False):
            "--write-out", "%{http_code}"]
     if follow:
         cmd += ["--location", "--max-redirs", "5"]
+    # Report only file size, never curl URLs or raw error bodies.
+    stop = threading.Event()
+    started = time.monotonic()
+    def report_download():
+        while not stop.wait(5):
+            try:
+                size = destination.stat().st_size
+            except FileNotFoundError:
+                size = 0
+            print(f"IPinfo download: {size / 1024**2:.1f} MiB received; "
+                  f"{time.monotonic() - started:.0f}s elapsed", flush=True)
+    reporter = None
+    if url == IPINFO:
+        reporter = threading.Thread(target=report_download, daemon=True)
+        reporter.start()
     # No automatic retry: quota-consuming lookups must be explicit.
     try:
         result = subprocess.run(cmd, input=config.encode(), stdout=subprocess.PIPE,
@@ -52,6 +69,10 @@ def fetch(url, token_name, destination, limit, follow=False):
                                 timeout=310 if follow else 40)
     except (OSError, subprocess.TimeoutExpired):
         raise ProviderError("Provider request could not complete") from None
+    finally:
+        stop.set()
+        if reporter is not None:
+            reporter.join()
     status = result.stdout.decode("ascii", errors="ignore")
     if result.returncode or status != "200":
         status = status if re.fullmatch(r"[0-9]{3}", status) else "unknown"
@@ -111,6 +132,7 @@ def sync_ipinfo(root, check_only=False):
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with tempfile.TemporaryDirectory(prefix=".ipinfo-", dir=root) as temp:
             stage = Path(temp)
+            print("IPinfo: fetching source checksum", flush=True)
             digest = ipinfo_checksum(stage)
             if check_only:
                 print(f"IPinfo checksum access OK: {digest}")
@@ -119,6 +141,7 @@ def sync_ipinfo(root, check_only=False):
             state = root / "ipinfo-state.json"
             if output.is_symlink() or state.is_symlink():
                 raise ProviderError("Unsafe IPinfo output path")
+            print("IPinfo: checking local cache", flush=True)
             code = code_fingerprint()
             try:
                 record = parse_json(state)
@@ -132,18 +155,26 @@ def sync_ipinfo(root, check_only=False):
             if shutil.disk_usage(root).free < MIN_FREE + MAX_DOWNLOAD:
                 raise ProviderError("Insufficient disk space for IPinfo staging (minimum 2 GiB plus download budget)")
             archive = stage / "ipinfo_lite.csv.gz"
+            print("IPinfo: downloading database", flush=True)
+            started = time.monotonic()
             fetch(IPINFO, "IPINFO_TOKEN", archive, MAX_DOWNLOAD, follow=True)
+            print(f"IPinfo: downloaded {archive.stat().st_size / 1024**2:.1f} MiB "
+                  f"in {time.monotonic() - started:.1f}s; verifying SHA256", flush=True)
             if checksum(archive) != digest:
                 raise ProviderError("IPinfo download SHA256 mismatch; retry later")
             # Build an isolated database, then publish private output. A failed
             # fetch or import never replaces a previously usable database.
             staged_db = stage / "ipinfo.sqlite3"
+            print("IPinfo: importing verified CSV into SQLite", flush=True)
+            started = time.monotonic()
             count = import_source("ipinfo-lite", archive, staged_db, expected=digest)
+            print(f"IPinfo: import completed in {time.monotonic() - started:.1f}s; hashing database", flush=True)
             record = {"schema_version": 1, "source_sha256": digest,
                       "database_sha256": checksum(staged_db), "code": code, "rows": count}
             metadata = stage / "state.json"
             metadata.write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
             metadata.chmod(0o600)
+            print("IPinfo: committing private database and cache metadata", flush=True)
             os.replace(staged_db, output)
             os.replace(metadata, state)
             print(f"IPinfo updated: {count} rows")

@@ -1,4 +1,6 @@
 import gzip
+import contextlib
+import io
 import hashlib
 import json
 from pathlib import Path
@@ -46,6 +48,20 @@ class FetchProvidersTests(unittest.TestCase):
         self.assertEqual(self.calls, [fp.IPINFO + "/checksums", fp.IPINFO, fp.IPINFO + "/checksums"])
         with sqlite3.connect(self.root / "ipinfo.sqlite3") as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM evidence").fetchone()[0], 2)
+
+    def test_progress_reports_stages_without_secrets(self):
+        output = io.StringIO()
+        with patch("fetch_providers.fetch", side_effect=self.fake), \
+             patch.dict(os.environ, {"IPINFO_TOKEN": "private-token-for-test"}), \
+             contextlib.redirect_stdout(output):
+            fp.sync_ipinfo(self.root)
+        log = output.getvalue()
+        for stage in ("fetching source checksum", "downloading database", "verifying SHA256",
+                      "reading records", "building address index", "building ASN index",
+                      "committing SQLite transaction", "hashing database",
+                      "committing private database"):
+            self.assertIn(stage, log)
+        self.assertNotIn("private-token-for-test", log)
 
     def test_changed_hash_and_bad_download_preserve_database(self):
         with patch("fetch_providers.fetch", side_effect=self.fake):
