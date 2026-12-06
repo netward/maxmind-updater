@@ -242,6 +242,7 @@ def publish_module(content: bytes, root: Path) -> dict:
             os.replace(stage, release)
     _atomic_write(root / "module.txt", content)
     _atomic_write(root / "module.txt.sha256", checksum_bytes)
+    os.utime(release, None)
     _atomic_write(root / "module-latest.json", _json_bytes(manifest))
     print(f"Published immutable Shadowrocket module: {checksum} ({len(content)} bytes)")
     return manifest

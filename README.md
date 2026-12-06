@@ -84,3 +84,7 @@ sudo systemctl enable --now mmu-client.timer
 **Новый серверный P0:** полная база формируется непосредственно из официальных **GeoLite2 Country CSV + ASN CSV** MaxMind. Сторонний `geoip-base.dat` больше не нужен в режиме `build.country_source: maxmind`. Подробности: [server-p0.md](docs/server-p0.md). Старые клиентские URL пока не являются атомарной парой.
 
 This product includes GeoLite Data created by MaxMind, available from https://www.maxmind.com.
+
+### Optional release retention (P1)
+
+See [release retention](docs/release-retention.md) for opt-in cleanup and dry runs.

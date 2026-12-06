@@ -35,7 +35,7 @@ if [[ "$ROLE" == 'server' ]]; then
   # Only files managed by the installer; never remove generated or private data by default.
   PROGRAM_FILES=(
     'bin/update-all.sh' 'downloader.py' 'verify.py' 'extract.py'
-    'generate_asn_groups.py' 'build_geoip_dat.py' 'geobase_release.py' 'maxmind_data.py' 'build_inputs.py' 'generate_module.py' '.env.example'
+    'generate_asn_groups.py' 'build_geoip_dat.py' 'geobase_release.py' 'maxmind_data.py' 'build_inputs.py' 'generate_module.py' 'release_retention.py' '.env.example'
   )
 else
   DEST='/opt/mmu-client'

@@ -20,3 +20,5 @@ set +a
 ./build_geoip_dat.py
 
 ./generate_module.py
+
+./release_retention.py --lock-held

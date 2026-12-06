@@ -54,3 +54,9 @@ groups:
 # Optional automated Russian DIRECT module (MaxMind + RIPE + V2Fly GeoSite).
 module:
   enabled: false
+
+# Opt-in; existing configuration files are never overwritten by the installer.
+retention:
+  enabled: false
+  keep_last: 7
+  min_age_hours: 48
