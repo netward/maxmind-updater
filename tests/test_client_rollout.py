@@ -238,6 +238,51 @@ if [[ "$1" == restart && "${TEST_FAIL_SERVICE:-}" == "$2" ]]; then exit 1; fi
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.logged(), [])
 
+    def test_unchanged_dat_fetches_only_manifest(self):
+        self.manifest_config()
+        self.xray.parent.mkdir()
+        self.xray.write_bytes(self.dat.read_bytes())
+        result = self.run_client()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.curl_log.read_text().splitlines(),
+                         ["https://example.test/latest.json"])
+        self.assertEqual(self.logged(), [])
+        self.assertFalse(self.xray.with_suffix(".dat.bak").exists())
+
+    def test_partial_dat_change_downloads_once(self):
+        self.manifest_config(shared=False)
+        self.xray.parent.mkdir()
+        self.hysteria.parent.mkdir()
+        self.xray.write_bytes(self.dat.read_bytes())
+        self.hysteria.write_bytes(b"corrupt")
+        result = self.run_client()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.curl_log.read_text().splitlines()), 3)
+        self.assertEqual(self.hysteria.read_bytes(), self.dat.read_bytes())
+        self.assertEqual(self.logged(), ["restart hysteria-server",
+                                         "is-active --quiet hysteria-server"])
+
+    def test_both_unchanged_fetch_only_two_manifests(self):
+        self.module_config(with_geoip=True)
+        self.xray.parent.mkdir()
+        self.xray.write_bytes(self.dat.read_bytes())
+        self.module_dst.write_bytes(self.module.read_bytes())
+        result = self.run_client()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.curl_log.read_text().splitlines(),
+                         ["https://example.test/latest.json",
+                          "https://example.test/module-latest.json"])
+        self.assertEqual(self.logged(), [])
+
+    def test_module_only_unchanged_fetches_only_manifest(self):
+        self.module_config()
+        self.module_dst.write_bytes(self.module.read_bytes())
+        result = self.run_client()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.curl_log.read_text().splitlines(),
+                         ["https://example.test/module-latest.json"])
+        self.assertEqual(self.logged(), [])
+
     def test_manifest_malformed_json_fails_closed(self):
         self.manifest_config()
         self.manifest.write_text("{bad")

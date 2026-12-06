@@ -205,49 +205,70 @@ fetch() {
 }
 BASE_URL="${GEODATA_URL%/}"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-if (( ${#TARGETS[@]} > 0 )); then
-if [[ "$GEODATA_MODE" == manifest ]]; then
-  if ! command -v python3 >/dev/null 2>&1; then
-    echo "Manifest mode requires python3" >&2
+
+# Trust the authenticated, validated manifest only after hashing actual local
+# files. Missing, damaged or wrong-sized destinations still download normally.
+local_matches() {
+  local path="$1" expected="$2" size="$3" actual
+  [[ -f "$path" && ! -L "$path" ]] || return 1
+  [[ "$(stat -c %s -- "$path")" == "$size" ]] || return 1
+  actual="$(sha256sum -- "$path" | awk '{print $1}')" || return 1
+  [[ "$actual" == "$expected" ]]
+}
+
+if [[ "$INSTALL_MODULE" == true || ( "${#TARGETS[@]}" -gt 0 && "$GEODATA_MODE" == manifest ) ]]; then
+  if ! command -v python3 >/dev/null 2>&1 || [[ ! -f "$SCRIPT_DIR/resolve_manifest.py" ]]; then
+    echo "Immutable releases require python3 and resolve_manifest.py" >&2
     exit 1
   fi
-  SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-  if [[ ! -f "$SCRIPT_DIR/resolve_manifest.py" ]]; then
-    echo "Manifest parser is missing: $SCRIPT_DIR/resolve_manifest.py" >&2
-    exit 1
-  fi
-  LATEST="$TMP_DIR/latest.json"
-  fetch "$BASE_URL/latest.json" "$LATEST"
-  MANIFEST_DATA="$(python3 "$SCRIPT_DIR/resolve_manifest.py" "$LATEST")" || exit 1
-  read -r EXPECTED MANIFEST_SIZE <<< "$MANIFEST_DATA"
-  # Do not trust URLs in a server-controlled JSON document. Parse and
-  # validate canonical release paths, then build paths from the SHA256.
-  fetch "$BASE_URL/releases/$EXPECTED/geoip.dat" "$NEW_DAT"
-  fetch "$BASE_URL/releases/$EXPECTED/geoip.dat.sha256" "$NEW_SHA"
-else
-  fetch "$BASE_URL/geoip.dat" "$NEW_DAT"
-  fetch "$BASE_URL/geoip.dat.sha256" "$NEW_SHA"
-fi
-if [[ ! -s "$NEW_DAT" ]]; then
-  echo "Downloaded GeoIP file is empty" >&2
-  exit 1
 fi
 
-REMOTE_SHA="$(awk 'NR==1 {print $1}' "$NEW_SHA")"
-ACTUAL="$(sha256sum "$NEW_DAT" | awk '{print $1}')"
-if [[ ! "$REMOTE_SHA" =~ ^[[:xdigit:]]{64}$ || "${REMOTE_SHA,,}" != "$ACTUAL" ]]; then
-  echo "GeoIP SHA256 validation failed (expected: $REMOTE_SHA, actual: $ACTUAL)" >&2
-  exit 1
-fi
-if [[ "$GEODATA_MODE" == manifest ]]; then
-  if [[ "$REMOTE_SHA" != "$EXPECTED" ||
-        "$(stat -c %s -- "$NEW_DAT")" != "$MANIFEST_SIZE" ]]; then
-    echo "Downloaded GeoIP DAT does not match the pinned release manifest" >&2
-    exit 1
+if (( ${#TARGETS[@]} > 0 )); then
+  need_dat=true
+  if [[ "$GEODATA_MODE" == manifest ]]; then
+    LATEST="$TMP_DIR/latest.json"
+    fetch "$BASE_URL/latest.json" "$LATEST"
+    MANIFEST_DATA="$(python3 "$SCRIPT_DIR/resolve_manifest.py" "$LATEST")" || exit 1
+    read -r EXPECTED MANIFEST_SIZE <<< "$MANIFEST_DATA"
+    need_dat=false
+    for dst in "${TARGETS[@]}"; do
+      if ! local_matches "$dst" "$EXPECTED" "$MANIFEST_SIZE"; then
+        need_dat=true
+        break
+      fi
+    done
+    if [[ "$need_dat" == true ]]; then
+      fetch "$BASE_URL/releases/$EXPECTED/geoip.dat" "$NEW_DAT"
+      fetch "$BASE_URL/releases/$EXPECTED/geoip.dat.sha256" "$NEW_SHA"
+    else
+      ACTUAL="$EXPECTED"
+      echo "Local GeoIP destinations match manifest: $EXPECTED; skipping payload download"
+    fi
+  else
+    fetch "$BASE_URL/geoip.dat" "$NEW_DAT"
+    fetch "$BASE_URL/geoip.dat.sha256" "$NEW_SHA"
   fi
-  echo "Validated immutable GeoIP release: $EXPECTED"
-fi
-echo "SHA256 OK: $ACTUAL"
+  if [[ "$need_dat" == true ]]; then
+    if [[ ! -s "$NEW_DAT" ]]; then
+      echo "Downloaded GeoIP file is empty" >&2
+      exit 1
+    fi
+    REMOTE_SHA="$(awk 'NR==1 {print $1}' "$NEW_SHA")"
+    ACTUAL="$(sha256sum "$NEW_DAT" | awk '{print $1}')"
+    if [[ ! "$REMOTE_SHA" =~ ^[[:xdigit:]]{64}$ || "${REMOTE_SHA,,}" != "$ACTUAL" ]]; then
+      echo "GeoIP SHA256 validation failed (expected: $REMOTE_SHA, actual: $ACTUAL)" >&2
+      exit 1
+    fi
+    if [[ "$GEODATA_MODE" == manifest ]]; then
+      if [[ "$REMOTE_SHA" != "$EXPECTED" ||
+            "$(stat -c %s -- "$NEW_DAT")" != "$MANIFEST_SIZE" ]]; then
+        echo "Downloaded GeoIP DAT does not match the pinned release manifest" >&2
+        exit 1
+      fi
+      echo "Validated immutable GeoIP release: $EXPECTED"
+    fi
+    echo "SHA256 OK: $ACTUAL"
+  fi
 fi
 
 if [[ "$INSTALL_MODULE" == true ]]; then
@@ -256,15 +277,19 @@ if [[ "$INSTALL_MODULE" == true ]]; then
   fetch "$BASE_URL/module-latest.json" "$MODULE_MANIFEST"
   MODULE_INFO="$(python3 "$SCRIPT_DIR/resolve_manifest.py" "$MODULE_MANIFEST" module)" || exit 1
   read -r MODULE_SHA MODULE_SIZE <<< "$MODULE_INFO"
-  fetch "$BASE_URL/module-releases/$MODULE_SHA/module.txt" "$NEW_MODULE"
-  fetch "$BASE_URL/module-releases/$MODULE_SHA/module.txt.sha256" "$TMP_DIR/module.sha256"
-  if [[ "$(sha256sum "$NEW_MODULE" | awk '{print $1}')" != "$MODULE_SHA" ||
-        "$(cat "$TMP_DIR/module.sha256")" != "$MODULE_SHA" ||
-        "$(stat -c %s -- "$NEW_MODULE")" != "$MODULE_SIZE" ]]; then
-    echo 'Shadowrocket module checksum or size mismatch' >&2
-    exit 1
+  if local_matches "$MODULE_TARGET" "$MODULE_SHA" "$MODULE_SIZE"; then
+    echo "Local Shadowrocket module matches manifest: $MODULE_SHA; skipping payload download"
+  else
+    fetch "$BASE_URL/module-releases/$MODULE_SHA/module.txt" "$NEW_MODULE"
+    fetch "$BASE_URL/module-releases/$MODULE_SHA/module.txt.sha256" "$TMP_DIR/module.sha256"
+    if [[ "$(sha256sum "$NEW_MODULE" | awk '{print $1}')" != "$MODULE_SHA" ||
+          "$(cat "$TMP_DIR/module.sha256")" != "$MODULE_SHA" ||
+          "$(stat -c %s -- "$NEW_MODULE")" != "$MODULE_SIZE" ]]; then
+      echo 'Shadowrocket module checksum or size mismatch' >&2
+      exit 1
+    fi
+    echo "Validated immutable Shadowrocket module: $MODULE_SHA"
   fi
-  echo "Validated immutable Shadowrocket module: $MODULE_SHA"
   TARGETS+=("$MODULE_TARGET")
 fi
 
@@ -285,6 +310,12 @@ for dst in "${TARGETS[@]}"; do
     continue
   fi
 
+  # A local file may have changed after the initial hash check. If its
+  # payload was skipped, fail before committing any destination.
+  if [[ ! -f "$source_file" ]]; then
+    echo "Destination changed after manifest check: $dst; retry the update" >&2
+    exit 1
+  fi
   mkdir -p -- "$(dirname -- "$dst")"
   staged="$(mktemp "${dst}.mmu-new.XXXXXXXX")"
   STAGED_FILES+=("$staged")
