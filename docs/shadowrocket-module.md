@@ -5,33 +5,36 @@ servers and clients remain unchanged until explicitly enabled.
 
 ## Server
 
-Add to the existing config.yaml (do not replace other settings):
+Add to the existing config.yaml:
 
     module:
       enabled: true
-      domains_path: "/opt/maxmind-updater/base/ru-domains.txt"
 
-Copy the operator-maintained domain list to domains_path before enabling.
-Use UTF-8, one domain suffix per line, with optional # comments. No rule
-syntax or URLs. The file is local and is not overwritten by updates.
-Missing, invalid or empty additional domain lists fail generation.
+Requires build.country_source: maxmind. No manual domain list or template.
+On each enabled run, the generator downloads V2Fly domain-list-community
+dlc.dat and its SHA256 checksum, plus RIPE NCC delegated extended statistics
+and its MD5 checksum over HTTPS. MD5 here detects transport/file mismatch,
+not malicious modification; neither checksum is a signature. No MaxMind
+credentials are sent to these sources.
 
-Requires build.country_source: maxmind. No template or ASN groups are needed.
-The generator reads the freshly extracted GeoLite2 Country Locations-en and
-Blocks-IPv4/IPv6 CSVs. It selects only networks whose geoname_id maps to RU,
-not the registered or represented country. Adjacent and overlapping networks
-are collapsed without adding IP addresses. Both families must be nonempty.
+Domains: compiled category-ru (includes resolved upstream), exact domains
+and suffixes, plus ru, xn--p1ai and su. Keyword and regex entries are counted
+and logged but not translated because their semantics may differ; .su is
+not exclusively Russian. Domain classification is community-maintained,
+not exhaustive. MaxMind does not provide domain ownership.
 
-The module contains DIRECT domain suffixes ru, xn--p1ai (.рф), su (.su)
-and the additional operator-provided Russian service suffixes (including
-international TLDs). .su is a historical Soviet-zone policy choice, not
-a guarantee of Russian ownership. IDNs are normalized to ASCII; duplicates
-and suffixes already covered by these zones are omitted. Domain lists
-are not derived from MaxMind and do not update automatically; review
-their accuracy separately. No PROXY, GEOIP or FINAL rules are added.
-The IP-CIDR/IP-CIDR6 DIRECT,no-resolve rules are unchanged. Unmatched
-traffic follows the client's existing configuration. no-resolve does not
-trigger DNS solely to match IP rules.
+IP union: MaxMind Country geoname_id=RU OR registered_country_geoname_id=RU;
+RIPE NCC allocated/assigned RU IPv4/IPv6 ranges; and all MaxMind ASN CSV
+networks belonging to ASN numbers registered with RIPE NCC as RU.
+No represented-country match. ASN coverage includes networks outside Russia;
+shared infrastructure can match unrelated services. ASN rules are expanded
+to explicit CIDRs (no dependence on Shadowrocket's ASN database).
+Exact aggregation separately for each IP family, no extra addresses beyond
+the union. Both families and ASN sources must be nonempty.
+
+Only DOMAIN-SUFFIX, DOMAIN, IP-CIDR and IP-CIDR6 DIRECT rules are emitted.
+No PROXY, GEOIP or FINAL. no-resolve does not initiate DNS solely to match IP
+rules. Unmatched traffic uses the existing client configuration.
 
 The existing update-all.sh calls generate_module.py after successful GeoIP
 publication. A failed module build leaves its last valid release intact and
@@ -90,5 +93,5 @@ on the client.
 Run python3 -m unittest discover -s tests -v.
 Deploy first to a test host, verify the authenticated module manifest and
 its pinned SHA256, then update one client with INSTALL_MODULE=true.
-Automatic tests use synthetic Country CSV fixtures and mock curl/systemctl, not the
+Automatic tests use synthetic Country/ASN CSV, RIPE and GeoSite fixtures and mock curl/systemctl, not the
 operator's actual VPS or Shadowrocket.

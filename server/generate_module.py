@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export Russian domain suffixes and MaxMind geolocated RU IPv4/IPv6 ranges."""
+"""Build a self-contained DIRECT module from MaxMind, RIPE and V2Fly."""
 from __future__ import annotations
 
 import csv
@@ -8,15 +8,18 @@ import ipaddress
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
 import tempfile
 from datetime import datetime, timezone
 
-from geobase_release import _atomic_write, _json_bytes
+from geobase_release import _atomic_write, _json_bytes, _fields
 from maxmind_data import country_source
 
 MAX_BYTES = 16 * 1024 * 1024
-MAX_DOMAINS_BYTES = 1024 * 1024
+MAX_SOURCE = 128 * 1024 * 1024
+GEOSITE_URL = "https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat"
+RIPE_URL = "https://ftp.ripe.net/pub/stats/ripencc/delegated-ripencc-extended-latest"
 BUILTIN_SUFFIXES = ("ru", "xn--p1ai", "su")
 LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 
@@ -29,32 +32,127 @@ def rows(path: Path, required: set[str]):
         yield from reader
 
 
-def domain_suffixes(path: Path) -> list[str]:
-    """Read operator-owned suffixes, normalize IDN, reject rule injection."""
-    if not path.is_file() or not 0 < path.stat().st_size <= MAX_DOMAINS_BYTES:
-        raise ValueError(f"Missing, empty or oversized domain list: {path}")
-    extra = set()
-    for number, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
-        domain = line.strip()
-        if not domain or domain.startswith("#"):
-            continue
-        try:
-            domain = domain.removesuffix(".").encode("idna").decode("ascii").lower()
-        except UnicodeError as exc:
-            raise ValueError(f"Invalid domain at line {number}") from exc
-        if (len(domain) > 253 or not all(LABEL.fullmatch(label) for label in domain.split("."))
-                or domain.split(".")[-1].isdigit()):
-            raise ValueError(f"Invalid domain suffix at line {number}")
-        if any(domain == zone or domain.endswith("." + zone) for zone in BUILTIN_SUFFIXES):
-            continue
-        extra.add(domain)
-    if not extra:
-        raise ValueError("Domain list contains no additional suffixes")
-    return [*BUILTIN_SUFFIXES, *sorted(extra)]
+def fetch_pair(url: str, suffix: str, algorithm: str, target: Path) -> None:
+    """Stage both files; only trusted HTTPS endpoints, no MaxMind credentials."""
+    def fetch(uri, output, limit):
+        subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location",
+                        "--proto", "=https", "--proto-redir", "=https",
+                        "--retry", "2", "--connect-timeout", "15", "--max-time", "120",
+                        "--max-filesize", str(limit), "--output", str(output), uri],
+                       check=True, env={k: v for k, v in os.environ.items()
+                                        if k not in ("MAXMIND_ACCOUNT_ID", "MAXMIND_LICENSE_KEY")})
+        if not output.is_file() or not 0 < output.stat().st_size <= limit:
+            raise ValueError("Invalid source size")
+    checksum_file = target.with_name(target.name + ".checksum")
+    fetch(url, target, MAX_SOURCE)
+    fetch(url + suffix, checksum_file, 4096)
+    size = 64 if algorithm == "sha256" else 32
+    match = re.fullmatch(r"\s*([a-fA-F0-9]{" + str(size) + r"})(?:[ \t]+[^\r\n]+)?\s*",
+                         checksum_file.read_text(encoding="ascii"))
+    if not match:
+        raise ValueError(f"Invalid {algorithm} source checksum: {target.name}")
+    digest = hashlib.new(algorithm)
+    with target.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    if digest.hexdigest() != match.group(1).lower():
+        raise ValueError(f"Source checksum mismatch: {target.name}")
 
 
-def render(country_dir: Path, domains_path: Path) -> bytes:
-    suffixes = domain_suffixes(domains_path)
+def normalize_domain(value: str) -> str:
+    name = value.removesuffix(".").encode("idna").decode("ascii").lower()
+    if (len(name) > 253 or not all(LABEL.fullmatch(label) for label in name.split("."))
+            or name.split(".")[-1].isdigit()):
+        raise ValueError(f"Invalid GeoSite domain: {value[:100]}")
+    return name
+
+
+def domain_rules(path: Path) -> list[str]:
+    """Decode compiled category-ru (includes already expanded upstream)."""
+    if not 0 < path.stat().st_size <= MAX_SOURCE:
+        raise ValueError("Invalid GeoSite size")
+    suffixes = set(BUILTIN_SUFFIXES)
+    exact = set()
+    skipped = 0
+    selected = 0
+    for field, wire, site in _fields(path.read_bytes()):
+        if (field, wire) != (1, 2):
+            continue
+        fields = list(_fields(site))
+        if not any(n == 1 and w == 2 and v.upper() == b"CATEGORY-RU" for n, w, v in fields):
+            continue
+        selected += 1
+        for n, w, domain in fields:
+            if (n, w) != (2, 2):
+                continue
+            kind, value = 0, None
+            for dn, dw, dv in _fields(domain):
+                if (dn, dw) == (1, 0):
+                    kind = dv
+                elif (dn, dw) == (2, 2):
+                    value = dv.decode("utf-8")
+            if not value:
+                raise ValueError("Empty GeoSite entry")
+            if kind in (0, 1):
+                # Do not silently broaden substring/regex into DNS suffixes.
+                skipped += 1
+                continue
+            if kind not in (2, 3):
+                raise ValueError("Unknown GeoSite domain type")
+            name = normalize_domain(value)
+            (suffixes if kind == 2 else exact).add(name)
+    if selected != 1 or not (suffixes - set(BUILTIN_SUFFIXES) or exact):
+        raise ValueError("Missing or empty category-ru")
+    def covered(name, domains, include_self=True):
+        labels = name.split(".")
+        return any(".".join(labels[i:]) in domains
+                   for i in range(0 if include_self else 1, len(labels)))
+    suffixes = {name for name in suffixes if not covered(name, suffixes, False)}
+    exact = {name for name in exact if not covered(name, suffixes)}
+    print(f"GeoSite category-ru: {len(suffixes)} suffixes, {len(exact)} exact domains; "
+          f"{skipped} keyword/regex entries not exported")
+    return [f"DOMAIN-SUFFIX,{name},DIRECT" for name in sorted(suffixes)] + [
+        f"DOMAIN,{name},DIRECT" for name in sorted(exact)]
+
+
+def registered_resources(path: Path):
+    """RIPE delegated extended format: registry|cc|type|start|value|date|status."""
+    asns = set()
+    networks = {4: set(), 6: set()}
+    with path.open(encoding="ascii") as stream:
+        for line in stream:
+            fields = line.rstrip("\r\n").split("|")
+            if len(fields) < 7 or fields[:2] != ["ripencc", "RU"]:
+                continue
+            _, _, kind, start, value, _, status = fields[:7]
+            if status not in ("allocated", "assigned"):
+                continue
+            count = int(value)
+            if kind == "asn":
+                first = int(start)
+                if first <= 0 or count <= 0 or count > 100000 or first + count > 2**32:
+                    raise ValueError("Invalid RIPE ASN range")
+                asns.update(range(first, first + count))
+            elif kind == "ipv4":
+                first = ipaddress.IPv4Address(start)
+                if count <= 0 or int(first) + count > 2**32:
+                    raise ValueError("Invalid RIPE IPv4 range")
+                last = ipaddress.IPv4Address(int(first) + count - 1)
+                networks[4].update(ipaddress.summarize_address_range(first, last))
+            elif kind == "ipv6":
+                net = ipaddress.IPv6Network(f"{start}/{count}", strict=True)
+                if net.prefixlen == 0:
+                    raise ValueError("Invalid RIPE IPv6 range")
+                networks[6].add(net)
+    if not asns or not networks[4] or not networks[6]:
+        raise ValueError("Incomplete RIPE RU resources")
+    print(f"RIPE RU: {len(asns)} ASN, {len(networks[4])} IPv4, {len(networks[6])} IPv6 networks")
+    return asns, networks
+
+
+def render(country_dir: Path, asn_dir: Path, geosite: Path, ripe: Path) -> bytes:
+    domains = domain_rules(geosite)
+    asns, allocated = registered_resources(ripe)
     locations = country_dir / "GeoLite2-Country-Locations-en.csv"
     ru_ids = set()
     for row in rows(locations, {"geoname_id", "country_iso_code"}):
@@ -66,35 +164,37 @@ def render(country_dir: Path, domains_path: Path) -> bytes:
     if not ru_ids:
         raise ValueError("No RU country locations")
 
-    lines = [
-        "#!name=RU DIRECT",
-        "#!desc=Russian service domains and MaxMind GeoLite2 Country RU networks",
-        "",
-        "[Rule]",
-        *[f"DOMAIN-SUFFIX,{suffix},DIRECT" for suffix in suffixes],
-        "",
-    ]
+    lines = ["#!name=RU DIRECT",
+             "#!desc=Russian domains and IP networks from GeoSite, MaxMind and RIPE",
+             "", "[Rule]", *domains, ""]
     for version in (4, 6):
-        path = country_dir / f"GeoLite2-Country-Blocks-IPv{version}.csv"
-        networks = set()
-        for row in rows(path, {"network", "geoname_id"}):
-            # Registration and represented country are not geolocation.
-            if row["geoname_id"] not in ru_ids:
-                continue
-            net = ipaddress.ip_network(row["network"], strict=True)
+        country = set()
+        asn_nets = set()
+        def checked_net(value):
+            net = ipaddress.ip_network(value, strict=True)
             if net.version != version or net.prefixlen == 0:
-                raise ValueError(f"Invalid RU network in {path.name}")
-            networks.add(net)
-        if not networks:
-            raise ValueError(f"No RU IPv{version} networks; refusing incomplete module")
+                raise ValueError("Invalid network family or default route")
+            return net
+        path = country_dir / f"GeoLite2-Country-Blocks-IPv{version}.csv"
+        for row in rows(path, {"network", "geoname_id", "registered_country_geoname_id"}):
+            if (row["geoname_id"] in ru_ids or row["registered_country_geoname_id"] in ru_ids):
+                country.add(checked_net(row["network"]))
+        path = asn_dir / f"GeoLite2-ASN-Blocks-IPv{version}.csv"
+        for row in rows(path, {"network", "autonomous_system_number"}):
+            if row["autonomous_system_number"] and int(row["autonomous_system_number"]) in asns:
+                asn_nets.add(checked_net(row["network"]))
+        if not country or not asn_nets:
+            raise ValueError(f"Missing RU IPv{version} country or ASN networks")
+        networks = country | asn_nets | allocated[version]
         collapsed = list(ipaddress.collapse_addresses(networks))
         if any(net.prefixlen == 0 for net in collapsed):
             raise ValueError("RU networks unexpectedly cover the entire address family")
         kind = "IP-CIDR" if version == 4 else "IP-CIDR6"
-        lines.append(f"# MaxMind RU IPv{version}")
+        lines.append(f"# RU IPv{version}: geolocation, registration and ASN union")
         lines.extend(f"{kind},{net},DIRECT,no-resolve" for net in collapsed)
         lines.append("")
-        print(f"Module RU IPv{version}: {len(networks)} input CIDRs, {len(collapsed)} output CIDRs")
+        print(f"Module IPv{version}: {len(country)} country, {len(asn_nets)} ASN, "
+              f"{len(allocated[version])} RIPE, {len(collapsed)} output CIDRs")
     result = ("\n".join(lines).rstrip() + "\n").encode("utf-8")
     if len(result) > MAX_BYTES:
         raise ValueError("Generated module exceeds 16 MiB")
@@ -150,10 +250,14 @@ def run(base: Path, config: dict) -> None:
     if country_source(config) != "maxmind":
         raise ValueError("RU module requires build.country_source: maxmind")
     root = Path(config["paths"]["output_geoip_path"]).parent
-    domain_path = options.get("domains_path", str(base / "base/ru-domains.txt"))
-    if not isinstance(domain_path, str) or not Path(domain_path).is_absolute():
-        raise ValueError("module.domains_path must be an absolute file path")
-    content = render(base / "current/country", Path(domain_path))
+    # Fresh sources per run, no partial source set or manual domain list.
+    with tempfile.TemporaryDirectory(prefix="mmu-ru-module-") as directory:
+        stage = Path(directory)
+        geosite = stage / "dlc.dat"
+        ripe = stage / "delegated-ripencc"
+        fetch_pair(GEOSITE_URL, ".sha256sum", "sha256", geosite)
+        fetch_pair(RIPE_URL, ".md5", "md5", ripe)
+        content = render(base / "current/country", base / "current/data", geosite, ripe)
     publish_module(content, root)
 
 
@@ -162,5 +266,5 @@ if __name__ == "__main__":
     base = Path("/opt/maxmind-updater")
     try:
         run(base, yaml.safe_load((base / "config.yaml").read_text(encoding="utf-8")))
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         raise SystemExit(f"Module generation rejected: {exc}") from exc
