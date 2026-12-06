@@ -162,9 +162,9 @@ def read_dat(path):
 
 def difference(left, right):
     """Return left minus right as exact disjoint ranges."""
-    return [(a, b) for a, b, x, y in interval_segments(
+    return union((a, b) for a, b, x, y in interval_segments(
         ((a, b, True) for a, b in left), ((a, b, True) for a, b in right))
-        if x and not y]
+        if x and not y)
 
 
 def count(ranges):
@@ -221,6 +221,13 @@ def write_build(base, snapshot, config, ranges, builder, filename):
     return output
 
 
+def snapshot_hashes(snapshot):
+    paths = [f"current/data/GeoLite2-ASN-Blocks-IPv{f}.csv" for f in (4, 6)]
+    paths += [f"current/country/GeoLite2-Country-Blocks-IPv{f}.csv" for f in (4, 6)]
+    paths.append("current/country/GeoLite2-Country-Locations-en.csv")
+    return {p: sha256(snapshot / p) for p in paths}
+
+
 def run(snapshot, database, config, policy, bgp_dir, root, builder, allow_unverified):
     snapshot, root, builder = snapshot.resolve(), root.resolve(), builder.resolve()
     # Do not place an experimental artifact in the managed server/web trees.
@@ -250,6 +257,8 @@ def run(snapshot, database, config, policy, bgp_dir, root, builder, allow_unveri
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if final.exists() or final.is_symlink():
             raise ValueError("Candidate bundle already exists; choose a fresh root")
+        input_hashes = snapshot_hashes(snapshot)
+        builder_hash = sha256(builder)
         baseline = {tag: {} for tag in groups}
         approved = {tag: {} for tag in groups}
         diagnostics = {}
@@ -290,6 +299,8 @@ def run(snapshot, database, config, policy, bgp_dir, root, builder, allow_unveri
             b = write_build(stage / "trial", snapshot, config, candidate, builder, "geoip-candidate.dat")
             print("Validating exact binary coverage", flush=True)
             diff = validate_diff(read_dat(a), read_dat(b), baseline, approved)
+            if snapshot_hashes(snapshot) != input_hashes or sha256(builder) != builder_hash:
+                raise ValueError("Snapshot or builder changed during candidate build")
             bundle = stage / "bundle"
             bundle.mkdir(mode=0o700)
             for path, name in ((a, "geoip-baseline.dat"), (b, "geoip-candidate.dat")):
@@ -297,7 +308,8 @@ def run(snapshot, database, config, policy, bgp_dir, root, builder, allow_unveri
                 (bundle / name).chmod(0o600)
             report = {"schema_version": 1, "policy": "missing-maxmind-asn-dual-bgp-private",
                       "sources": sources, "selection": diagnostics, "coverage": diff,
-                      "builder_sha256": sha256(builder),
+                      "builder_sha256": builder_hash, "maxmind_files_sha256": input_hashes,
+                      "organization_rules": policy, "groups": groups,
                       "baseline_sha256": sha256(bundle / "geoip-baseline.dat"),
                       "candidate_sha256": sha256(bundle / "geoip-candidate.dat")}
             (bundle / "candidate-report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
