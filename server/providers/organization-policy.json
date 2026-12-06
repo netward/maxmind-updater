@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "rules": [
+    {
+      "group": "meta",
+      "asn": 32934,
+      "names": [
+        "Facebook, Inc.",
+        "Meta Platforms, Inc."
+      ],
+      "reason": "Matching ASN and historical/current organization names observed in both source snapshots; shadow evaluation only."
+    },
+    {
+      "group": "meta",
+      "asn": 63293,
+      "names": [
+        "Facebook, Inc.",
+        "Meta Platforms, Inc."
+      ],
+      "reason": "Matching ASN and historical/current organization names observed in both source snapshots; shadow evaluation only."
+    }
+  ]
+}
