@@ -67,6 +67,8 @@ def fetch(url, token_name, destination, limit, follow=False):
                                      if k not in ("IPINFO_TOKEN", "TWOIP_TOKEN",
                                                   "MAXMIND_LICENSE_KEY", "MAXMIND_ACCOUNT_ID")},
                                 timeout=310 if follow else 40)
+    except InterruptedError:
+        raise
     except (OSError, subprocess.TimeoutExpired):
         raise ProviderError("Provider request could not complete") from None
     finally:
@@ -150,6 +152,8 @@ def sync_ipinfo(root, check_only=False):
                         and record.get("database_sha256") == checksum(output)):
                     print("IPinfo unchanged; skipping database download and import")
                     return "unchanged"
+            except InterruptedError:
+                raise
             except (OSError, ValueError):
                 pass
             if shutil.disk_usage(root).free < MIN_FREE + MAX_DOWNLOAD:
