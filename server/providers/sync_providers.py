@@ -30,6 +30,7 @@ FILES.update({f"{s}-v{f}.sqlite3": (s, f)
 GENERATION = re.compile(r"generation-[0-9a-f]{32}")
 HEX = re.compile(r"[0-9a-f]{64}")
 MIN_FREE = 4 * 1024**3
+LOCK = Path("/run/lock/maxmind-updater.lock")
 
 
 def settings(config):
@@ -397,6 +398,14 @@ def refresh(root, config):
             return directory / name
 
 
+@contextmanager
+def updater_lock():
+    """Acquire the global lock before any provider generation lock."""
+    with LOCK.open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=Path("/opt/maxmind-updater/config.yaml"))
@@ -420,15 +429,18 @@ def main():
                                   "freshness_errors": freshness(manifest, config) if manifest else ["no generation"],
                                   "last_attempt": health}, indent=2))
         elif args.prune or args.prune_dry_run:
-            directory = store(args.root)
-            with generation_lock(directory):
-                targets = retention(directory, config, dry_run=args.prune_dry_run)
-                print(f"Provider retention targets: {len(targets)}")
+            with updater_lock():
+                directory = store(args.root)
+                with generation_lock(directory):
+                    targets = retention(directory, config, dry_run=args.prune_dry_run)
+                    print(f"Provider retention targets: {len(targets)}")
         elif args.plan:
-            with tempfile.TemporaryDirectory(prefix=".plan-", dir=store(args.root)) as temp:
-                print(json.dumps(discover(Path(temp), age), indent=2))
+            with updater_lock():
+                with tempfile.TemporaryDirectory(prefix=".plan-", dir=store(args.root)) as temp:
+                    print(json.dumps(discover(Path(temp), age), indent=2))
         else:
-            refresh(args.root, config)
+            with updater_lock():
+                refresh(args.root, config)
     except (ValueError, KeyError, TypeError, OSError, sqlite3.Error, subprocess.SubprocessError) as exc:
         raise SystemExit(f"Provider sync rejected: {exc}") from exc
 
