@@ -115,6 +115,8 @@ def report_usage(unit):
                 if number < 2**64 - 1:
                     values[key] = number
         progress("Transient unit resource counters: " + json.dumps(values, sort_keys=True))
+    except InterruptedError:
+        raise
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         progress("Transient unit resource counters unavailable: " + type(exc).__name__)
 
@@ -170,7 +172,7 @@ def wait_completed(stage, unit, started, timeout):
         time.sleep(min(interval, max(0, deadline - now)))
     report_usage(unit)
     raise ValueError(f"Timed out waiting for a network-backed Routinator validation "
-                     f"after {timeout}s; polls={polls}, unavailable={unavailable}; unit={unit}" )
+                     f"after {timeout}s; polls={polls}, unavailable={unavailable}; unit={unit}")
 
 
 @contextmanager
