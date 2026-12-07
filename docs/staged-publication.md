@@ -22,12 +22,20 @@ Activation never invokes the converter or rebuilds a DAT. It verifies
 prepared archive layout, sizes and hashes, the same MaxMind CSV snapshot,
 configuration, organization policy and Python source files. It accepts a
 slot for at most 24 hours. Candidate activation requires the same active
-provider generation, full database hash checks, freshness and the same
-accepted VRP state/export and live completed Routinator validation. A
-new completed validation or provider sync can therefore require a new
-prepare, even if effective routes are unchanged. This is deliberately
-strict for the initial experiment. An in-progress validation alone does
-not invalidate the previous coherent, fresh completed payload.
+provider generation, full database hash checks, freshness and unchanged
+accepted VRP state/export. An in-progress validation alone does not
+invalidate the previous coherent, fresh completed payload. If Routinator
+completed another cycle, a fresh coherent VRP export is downloaded into
+temporary private storage, using the accepted count history. The exact DAT
+additions are revalidated against longest-prefix BGP evidence from both
+sources in the same generation. Invalid more-specific routes remain masks;
+the existing RPKI policy is unchanged. Newly approved routes do not expand
+the already prepared DAT. The original RPKI snapshot must still be fresh.
+If any addition fails, candidate mode rejects and auto uses the staged
+MaxMind. If another validation completes during revalidation, retry
+activation without rebuilding. A changed provider generation still requires
+preparation. Revalidation may take longer than the unchanged-cycle fast
+path but never invokes the DAT converter or overwrites accepted VRP state.
 
 Modes apply separately to prepare and activate. MaxMind requires no extra
 provider; candidate is strict; auto falls back on known candidate preparation

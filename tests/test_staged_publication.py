@@ -2,6 +2,8 @@ from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import json
+import ipaddress
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -11,6 +13,7 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server/providers"))
 import staged_publication as sp
 from test_private_publication import CONFIG, dat
+from rpki_guard import VRPs
 
 INPUTS = {"maxmind": {"csv": "same"}, "config": "same", "code": {}, "policy": "same"}
 
@@ -150,6 +153,77 @@ class StagedTests(unittest.TestCase):
             live["validation_done"] = "new-done"
             with self.assertRaisesRegex(ValueError, "completed validation changed"):
                 sp.check_live_health(self.root, config, accepted, self.root)
+
+    def test_new_completed_cycle_revalidates_without_overwriting_accepted_state(self):
+        now = datetime.now(timezone.utc).isoformat()
+        old = {"version": "routinator/0.16.2", "serial": 4,
+               "validation_start": now, "validation_done": now,
+               "counts": {}, "tals": {}, "vrp_sha256": "old"}
+        new = dict(old, serial=5, vrp_sha256="new")
+        (self.root / "vrps.json").write_text("old export")
+        config = {"candidate_build": {"rpki_max_age_hours": 24, "rpki_mode": "require_valid"}}
+        vrps = VRPs([], 0, "new")
+
+        def refresh(root, age, health):
+            self.assertNotEqual(root, self.root)
+            self.assertEqual(json.loads((root / "rpki-health.json").read_text()), old)
+            return vrps
+
+        with patch.object(sp, "accepted_health", side_effect=[old, new]), \
+             patch.object(sp.pp, "sha256", return_value="old"), \
+             patch.object(sp.rh, "fetch_status"), \
+             patch.object(sp.rh, "check_status", return_value=new), \
+             patch.object(sp, "refresh_local", side_effect=refresh), \
+             patch.object(sp, "check_added_routes") as check:
+            sp.check_live_health(self.root, config, old, self.root,
+                                 self.root, self.base, self.trial)
+            check.assert_called_once_with(self.root, self.base, self.trial, vrps, "require_valid")
+        self.assertEqual((self.root / "vrps.json").read_text(), "old export")
+        self.assertFalse(list(self.root.glob(".live-rpki-*")))
+
+    def test_new_cycle_race_rejects_before_publication(self):
+        now = datetime.now(timezone.utc).isoformat()
+        old = {"version": "routinator/0.16.2", "serial": 4,
+               "validation_start": now, "validation_done": now,
+               "counts": {}, "tals": {}, "vrp_sha256": "old"}
+        new = dict(old, serial=5, vrp_sha256="new")
+        config = {"candidate_build": {"rpki_max_age_hours": 24, "rpki_mode": "require_valid"}}
+        (self.root / "vrps.json").write_text("old")
+        with patch.object(sp, "accepted_health", side_effect=[old, new]), \
+             patch.object(sp.pp, "sha256", return_value="old"), \
+             patch.object(sp.rh, "fetch_status"), \
+             patch.object(sp.rh, "check_status", side_effect=[new, dict(new, serial=6)]), \
+             patch.object(sp, "refresh_local", return_value=VRPs([], 0, "new")), \
+             patch.object(sp, "check_added_routes"):
+            with self.assertRaisesRegex(ValueError, "changed during revalidation"):
+                sp.check_live_health(self.root, config, old, self.root,
+                                     self.root, self.base, self.trial)
+
+    def test_live_rpki_revalidates_both_bgp_sources_and_masks_invalid_specifics(self):
+        for source in ("caida-pfx2as", "ripe-ris"):
+            path = self.root / (source + "-v4.sqlite3")
+            with sqlite3.connect(path) as db:
+                db.execute("CREATE TABLE dataset (source, input_sha256, checksum_matched)")
+                db.execute("INSERT INTO dataset VALUES (?, ?, 1)", (source, "hash"))
+                db.execute("CREATE TABLE evidence (family, ip_start, ip_end, prefix_length, origin_groups)")
+                prefixes = ["8.8.9.0/24"]
+                if source == "ripe-ris":
+                    prefixes.append("8.8.9.128/25")
+                for prefix in prefixes:
+                    net = ipaddress.ip_network(prefix)
+                    db.execute("INSERT INTO evidence VALUES (4, ?, ?, ?, ?)",
+                               (net.network_address.packed, net.broadcast_address.packed,
+                                net.prefixlen, "[[15169]]"))
+        valid = VRPs([{"prefix": "8.8.9.0/24", "asn": 15169, "maxLength": 25}], 0, "valid")
+        restricted = VRPs([{"prefix": "8.8.9.0/24", "asn": 15169, "maxLength": 24}], 0, "restricted")
+        absent = VRPs([], 0, "absent")
+        sp.check_added_routes(self.root, self.base, self.trial, valid, "require_valid")
+        for mode in ("reject_invalid", "require_valid"):
+            with self.assertRaisesRegex(ValueError, "ripe-ris-v4"):
+                sp.check_added_routes(self.root, self.base, self.trial, restricted, mode)
+        sp.check_added_routes(self.root, self.base, self.trial, absent, "reject_invalid")
+        with self.assertRaisesRegex(ValueError, "caida-pfx2as-v4"):
+            sp.check_added_routes(self.root, self.base, self.trial, absent, "require_valid")
 
     def test_generation_changed_and_health_failure_reject_candidate(self):
         meta = self.candidate_archive()

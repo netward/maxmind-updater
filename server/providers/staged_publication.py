@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Separate private DAT preparation from activation, without public distribution."""
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 import argparse
@@ -18,6 +18,10 @@ import yaml
 
 import private_publication as pp
 import routinator_health as rh
+from build_candidate import effective_routes, route_records
+from compare_providers import interval_segments
+from reconcile_providers import open_evidence
+from rpki_guard import refresh_local
 from sync_providers import (store, generation_lock, current_generation, freshness,
                             fsync_dir, utc_timestamp, regular)
 from private_retention import pin_baseline, maintain
@@ -68,15 +72,70 @@ def accepted_health(root):
     return value
 
 
-def check_live_health(root, config, accepted, stage):
+def check_added_routes(evidence, baseline, candidate, vrps, mode):
+    """Revalidate only additions against the same immutable BGP generation.
+
+    The preparation proved the matching IPinfo origin in both BGP sources.
+    The effective longest-prefix origin cannot change in that fixed evidence.
+    Invalid routes remain masks, so a newly invalid more-specific route cannot
+    silently inherit an approved parent. New approvals never expand the DAT.
+    """
+    if mode not in ("reject_invalid", "require_valid"):
+        raise ValueError("Invalid staged RPKI policy")
+    old, new = pp.read_dat(baseline), pp.read_dat(candidate)
+    if old.keys() != new.keys():
+        raise ValueError("Prepared DAT tags differ")
+    for family in (4, 6):
+        added = pp.union(r for tag in old for r in pp.difference(new[tag][family], old[tag][family]))
+        if not added:
+            continue
+        for source in ("caida-pfx2as", "ripe-ris"):
+            name = f"{source}-v{family}"
+            with ExitStack() as stack:
+                db, _ = open_evidence(stack, regular(evidence / (name + ".sqlite3")), source, True)
+                routes = effective_routes(route_records(db, family, vrps, mode))
+                wanted = ((a, b, True) for a, b in added)
+                for a, b, required, origin in interval_segments(wanted, routes):
+                    if a > added[-1][1]:
+                        break
+                    if required and origin is None:
+                        raise ValueError(f"Prepared addition no longer passes RPKI: {name}")
+            print(f"Prepared additions revalidated: {name}", flush=True)
+
+
+def check_live_health(root, config, accepted, stage, evidence=None, baseline=None, candidate=None):
     if accepted_health(root) != accepted:
         raise ValueError("Accepted RPKI state changed; prepare again")
     if pp.sha256(regular(root / "vrps.json")) != accepted["vrp_sha256"]:
         raise ValueError("RPKI export changed or damaged")
     age = config["candidate_build"].get("rpki_max_age_hours", 24)
-    live = rh.check_status(rh.fetch_status(stage), rh.settings(config), age, accepted["counts"])
-    if not rh.same_completed_validation(live, accepted):
-        raise ValueError("Routinator completed validation changed; prepare again")
+    options = rh.settings(config)
+    live = rh.check_status(rh.fetch_status(stage), options, age, accepted["counts"])
+    if rh.same_completed_validation(live, accepted):
+        return
+    if evidence is None or baseline is None or candidate is None:
+        raise ValueError("Routinator completed validation changed; missing revalidation evidence")
+    now = datetime.now(timezone.utc)
+    start = rh.stamp(accepted["validation_start"])
+    if not timedelta(0) <= now - start <= timedelta(hours=age):
+        raise ValueError("Prepared RPKI snapshot expired; prepare again")
+    print("Routinator completed validation changed; revalidating prepared additions", flush=True)
+    # Fetch and verify a coherent current export in a private temporary root.
+    # Seed its count history from the accepted snapshot, never overwrite the
+    # export or health state to which the prepared archive is bound.
+    with tempfile.TemporaryDirectory(prefix=".live-rpki-", dir=stage) as tmp:
+        live_root = Path(tmp)
+        (live_root / "rpki-health.json").write_text(json.dumps(accepted))
+        vrps = refresh_local(live_root, age, health=options)
+        fresh = accepted_health(live_root)
+        if fresh["vrp_sha256"] != vrps.digest:
+            raise ValueError("Live RPKI export provenance mismatch")
+        check_added_routes(evidence, baseline, candidate, vrps,
+                           config["candidate_build"]["rpki_mode"])
+        latest = rh.check_status(rh.fetch_status(live_root), options, age, accepted["counts"])
+        if not rh.same_completed_validation(latest, fresh):
+            raise ValueError("Routinator validation changed during revalidation; retry activation")
+    print("Prepared additions pass current RPKI policy; DAT rebuild not required", flush=True)
 
 
 def record(path, limit):
@@ -184,7 +243,7 @@ def prepare(base, root, config, mode, builder=None):
                 if builder != pp.BUILDER.resolve():
                     raise ValueError("Candidate requires managed converter")
                 with pp.prepared_candidate(base, root, config) as bundle:
-                    _, generation = current_generation(store(root))
+                    evidence, generation = current_generation(store(root))
                     if generation is None:
                         raise ValueError("Missing provider generation")
                     dat = pp.verify_candidate(bundle, base, config, builder,
@@ -193,7 +252,8 @@ def prepare(base, root, config, mode, builder=None):
                     report = json.loads((bundle / "candidate-report.json").read_text())
                     if report["rpki"]["vrp_sha256"] != health["vrp_sha256"]:
                         raise ValueError("Candidate health provenance mismatch")
-                    check_live_health(root, config, health, stage)
+                    check_live_health(root, config, health, stage, evidence,
+                                      bundle / NAMES["maxmind"], dat)
                     saving = True
                     return finish("candidate", {NAMES["maxmind"]: bundle / NAMES["maxmind"],
                                   NAMES["candidate"]: dat,
@@ -208,16 +268,18 @@ def prepare(base, root, config, mode, builder=None):
 
 
 @contextmanager
-def candidate_lease(root, config, meta, stage):
+def candidate_lease(root, config, meta, stage, baseline=None, candidate=None):
     require_candidate(config)
     if meta["prepared_mode"] != "candidate":
         raise ValueError("No prepared candidate")
     directory = store(root)
     with generation_lock(directory, shared=True):
-        _, generation = current_generation(directory)
+        evidence, generation = current_generation(directory)
         if generation is None or generation != meta["generation"] or freshness(generation, config):
             raise ValueError("Prepared provider generation changed or expired")
-        check_live_health(root, config, meta["rpki_health"], stage)
+        check_live_health(root, config, meta["rpki_health"], stage, evidence, baseline, candidate)
+        if freshness(generation, config):
+            raise ValueError("Prepared provider generation expired during revalidation")
         yield
 
 
@@ -250,9 +312,11 @@ def activate(base, root, config, mode):
             committing = False
             if mode != "maxmind":
                 try:
-                    with candidate_lease(root, config, meta, stage):
-                        dat = extract(z, meta, NAMES["candidate"], stage)
-                        extract(z, meta, "candidate-report.json", stage)
+                    if meta["prepared_mode"] != "candidate":
+                        raise ValueError("No prepared candidate")
+                    dat = extract(z, meta, NAMES["candidate"], stage)
+                    extract(z, meta, "candidate-report.json", stage)
+                    with candidate_lease(root, config, meta, stage, baseline, dat):
                         committing = True
                         return commit(dat, "candidate")
                 except ERRORS as exc:
