@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import os
 import sqlite3
+import subprocess
 from contextlib import closing
 import sys
 import tempfile
@@ -104,6 +105,38 @@ class FetchProvidersTests(unittest.TestCase):
              patch("fetch_providers.subprocess.run", return_value=SimpleNamespace(returncode=22, stdout=b"429")):
             with self.assertRaisesRegex(fp.ProviderError, "HTTP 429"):
                 fp.fetch(fp.TWOIP, "TWOIP_TOKEN", self.root / "r", 1000)
+
+    def test_transport_failure_classification(self):
+        for code, status, expected in (
+                (6, b"000", fp.ProviderUnavailable),
+                (7, b"000", fp.ProviderUnavailable),
+                (28, b"000", fp.ProviderUnavailable),
+                (22, b"429", fp.ProviderUnavailable),
+                (22, b"503", fp.ProviderUnavailable),
+                (22, b"401", fp.ProviderError),
+                (22, b"403", fp.ProviderError),
+                (23, b"200", fp.ProviderError),
+                (60, b"000", fp.ProviderError)):
+            with self.subTest(code=code, status=status), \
+                 patch.dict(os.environ, {"IPINFO_TOKEN": "secret"}), \
+                 patch.object(fp.subprocess, "run",
+                              return_value=SimpleNamespace(returncode=code, stdout=status)):
+                with self.assertRaises(fp.ProviderError) as caught:
+                    fp.fetch(fp.IPINFO + "/checksums", "IPINFO_TOKEN", self.root / "r", 1000)
+                self.assertIs(type(caught.exception), expected)
+                self.assertNotIn("secret", str(caught.exception))
+
+    def test_subprocess_timeout_local_error_and_cancel(self):
+        for error, expected in (
+                (subprocess.TimeoutExpired(["curl"], 40), fp.ProviderUnavailable),
+                (OSError("disk"), fp.ProviderError),
+                (InterruptedError("cancelled"), InterruptedError)):
+            with self.subTest(error=type(error).__name__), \
+                 patch.dict(os.environ, {"IPINFO_TOKEN": "secret"}), \
+                 patch.object(fp.subprocess, "run", side_effect=error):
+                with self.assertRaises(expected) as caught:
+                    fp.fetch(fp.IPINFO + "/checksums", "IPINFO_TOKEN", self.root / "r", 1000)
+                self.assertIs(type(caught.exception), expected)
 
     def test_twoip_ip_and_asn_summary(self):
         def fake(url, token, dest, limit):
