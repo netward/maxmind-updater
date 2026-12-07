@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import os
 import sqlite3
+from contextlib import closing
 import sys
 import tempfile
 import unittest
@@ -46,7 +47,7 @@ class FetchProvidersTests(unittest.TestCase):
             self.assertEqual(fp.sync_ipinfo(self.root), "updated")
             self.assertEqual(fp.sync_ipinfo(self.root), "unchanged")
         self.assertEqual(self.calls, [fp.IPINFO + "/checksums", fp.IPINFO, fp.IPINFO + "/checksums"])
-        with sqlite3.connect(self.root / "ipinfo.sqlite3") as db:
+        with closing(sqlite3.connect(self.root / "ipinfo.sqlite3")) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM evidence").fetchone()[0], 2)
 
     def test_progress_reports_stages_without_secrets(self):
