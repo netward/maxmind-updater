@@ -101,9 +101,14 @@ def load(root):
         raise ValueError("Journal release linkage mismatch")
     for side, digest in (("old", old), ("new", new)):
         release = root / "releases" / digest
-        manifest = rb.validate_manifest(release / "manifest.json", "releases", "geoip.dat", "geoip", digest)
-        if not rb.directory(release) or not rb.directory(release.parent):
+        if not rb.directory(release.parent) or not rb.directory(release):
             raise ValueError("Unsafe release directory")
+        if {p.name for p in release.iterdir()} != rb.GEO_FILES:
+            raise ValueError("Unexpected immutable release contents")
+        for name in rb.GEO_FILES:
+            if file_hash(release / name) is None:
+                raise ValueError("Missing immutable release file")
+        manifest = rb.validate_manifest(release / "manifest.json", "releases", "geoip.dat", "geoip", digest)
         if file_hash(release / "geoip.dat") != digest or (release / "geoip.dat").stat().st_size != manifest["size_bytes"]:
             raise ValueError("Release payload mismatch")
         if read_json(txn / f"{side}-4") != manifest or read_json(txn / f"{side}-3") != {"file": "geoip.dat", "sha256": digest, "updated_at": manifest["published_at"]}:
