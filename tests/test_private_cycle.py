@@ -1,5 +1,7 @@
 from contextlib import ExitStack, nullcontext
 import fcntl
+import json
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -132,6 +134,124 @@ class CycleTests(unittest.TestCase):
         with self.assertRaisesRegex(OSError, "commit failed"):
             cycle.run(self.base, self.root)
         self.activate.assert_called_once()
+
+    def read_state(self):
+        return json.loads((self.root / cycle.STATE).read_text())
+
+    def configure_baseline(self):
+        self.meta = {"prepared_mode": "maxmind", "inputs": self.inputs,
+                     "files": {cycle.staged.NAMES["maxmind"]: {"sha256": "d" * 64}}}
+        self.saved.return_value = nullcontext((None, self.meta))
+        self.activate.side_effect = None
+        self.activate.return_value = {"sha256": "d" * 64}
+
+    def test_journal_success_and_repeated_cycle(self):
+        result = cycle.run(self.base, self.root)
+        self.assertEqual(self.read_state(), result)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["stage"], "complete")
+        self.assertEqual((self.root / cycle.STATE).stat().st_mode & 0o777, 0o600)
+        # A previous completed cycle must not block a new cycle.
+        self.archive.write_bytes(b"previous")
+        self.saved.return_value = nullcontext((None, self.meta))
+        self.assertNotEqual(cycle.run(self.base, self.root)["run_id"], result["run_id"])
+
+    def test_auto_transport_failure_prepares_new_baseline(self):
+        self.configure_baseline()
+        self.sync.side_effect = cycle.ProviderUnavailable("secret")
+        result = cycle.run(self.base, self.root, mode="auto")
+        self.prepare.assert_called_once_with(self.base, self.root, self.config, "maxmind", 1800)
+        self.activate.assert_called_once_with(self.base, self.root, self.config, "maxmind")
+        self.assertEqual(result["status"], "degraded")
+        self.assertEqual(result["fallback_reason"], "provider_transport_unavailable")
+        self.assertIsNone(result["provider_generation"])
+        self.assertIsNone(result["rpki_generation"])
+        self.assertEqual(self.read_state(), result)
+        self.assertNotIn("secret", (self.root / cycle.STATE).read_text())
+
+    def test_auto_rpki_or_candidate_prepare_degrades(self):
+        self.configure_baseline()
+        result = cycle.run(self.base, self.root, mode="auto")
+        self.prepare.assert_called_once_with(self.base, self.root, self.config, "auto", 1800)
+        self.activate.assert_called_once_with(self.base, self.root, self.config, "maxmind")
+        self.assertEqual(result["status"], "degraded")
+        self.assertEqual(result["fallback_reason"], "candidate_prepare_unavailable")
+        self.assertEqual(result["provider_generation"], self.generation.name)
+
+    def test_auto_candidate_success_still_uses_strict_activation(self):
+        result = cycle.run(self.base, self.root, mode="auto")
+        self.prepare.assert_called_once_with(self.base, self.root, self.config, "auto", 1800)
+        self.activate.assert_called_once_with(self.base, self.root, self.config, "candidate")
+        self.assertEqual(result["status"], "ok")
+
+    def test_auto_nontransport_or_cancel_never_falls_back(self):
+        for error in (ValueError("checksum"), OSError("disk"), InterruptedError("cancel"),
+                      subprocess.CalledProcessError(23, ["curl"]),
+                      subprocess.CalledProcessError(22, ["curl"])):
+            self.sync.side_effect = error
+            with self.assertRaises(type(error)):
+                cycle.run(self.base, self.root, mode="auto")
+            self.assertEqual(self.read_state()["error_type"], type(error).__name__)
+            self.assertFalse(self.read_state()["activation_started"])
+        self.prepare.assert_not_called()
+        self.activate.assert_not_called()
+
+    def test_strict_transport_failure_never_falls_back(self):
+        self.sync.side_effect = cycle.ProviderUnavailable("unavailable")
+        with self.assertRaises(cycle.ProviderUnavailable):
+            cycle.run(self.base, self.root)
+        self.prepare.assert_not_called()
+        self.activate.assert_not_called()
+
+    def test_ambiguous_activation_failure_blocks_next_cycle(self):
+        self.activate.side_effect = OSError("commit")
+        with self.assertRaises(OSError):
+            cycle.run(self.base, self.root, mode="auto")
+        self.assertTrue(self.read_state()["activation_started"])
+        self.assertEqual(self.read_state()["status"], "failed")
+        with self.assertRaisesRegex(ValueError, "requires inspection"):
+            cycle.run(self.base, self.root, mode="auto")
+        self.sync.assert_called_once()
+        self.activate.assert_called_once()
+
+    def test_crashed_running_journal_blocks_before_network(self):
+        cycle.write_state(self.root, {"schema_version": 1, "status": "running",
+                                      "activation_started": False})
+        with self.assertRaisesRegex(ValueError, "requires inspection"):
+            cycle.run(self.base, self.root)
+        self.sync.assert_not_called()
+
+    def test_unsafe_journal_rejected(self):
+        target = self.base / "untouched"
+        target.write_text("unchanged")
+        (self.root / cycle.STATE).symlink_to(target)
+        with self.assertRaisesRegex(ValueError, "Unsafe cycle journal"):
+            cycle.run(self.base, self.root)
+        self.assertEqual(target.read_text(), "unchanged")
+        self.sync.assert_not_called()
+
+    def test_journal_write_failure_prevents_activation(self):
+        original = cycle.write_state
+        def fail(root, state):
+            if state["stage"] == "activate":
+                raise OSError("disk")
+            original(root, state)
+        with patch.object(cycle, "write_state", side_effect=fail):
+            with self.assertRaises(OSError):
+                cycle.run(self.base, self.root)
+        self.activate.assert_not_called()
+        self.assertEqual(self.read_state()["status"], "running")
+
+    def test_curl_transport_classification(self):
+        for code in (5, 6, 7, 18, 28, 52, 55, 56):
+            self.assertTrue(cycle.provider_unavailable(subprocess.CalledProcessError(code, ["curl"])))
+        self.assertTrue(cycle.provider_unavailable(subprocess.TimeoutExpired(["curl"], 70)))
+        for error in (subprocess.CalledProcessError(22, ["curl"]),
+                      subprocess.CalledProcessError(23, ["curl"]),
+                      subprocess.CalledProcessError(60, ["curl"]),
+                      subprocess.CalledProcessError(7, ["other"]),
+                      subprocess.TimeoutExpired(["other"], 70)):
+            self.assertFalse(cycle.provider_unavailable(error))
 
     def test_standalone_sync_mutating_cli_obeys_global_lock(self):
         with providers.updater_lock():
