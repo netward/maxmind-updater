@@ -2,6 +2,9 @@ from contextlib import closing, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import json
+import importlib.util
+import shutil
+from copy import deepcopy
 import ipaddress
 import sqlite3
 import sys
@@ -106,6 +109,38 @@ class StagedTests(unittest.TestCase):
             fallback = sp.activate(self.root, self.root, CONFIG, "auto")
         self.assertEqual(fallback["sha256"], sp.pp.sha256(self.base))
 
+    def test_offline_acceptance_runner_switches_isolated_channel(self):
+        spec = importlib.util.spec_from_file_location(
+            "offline_acceptance", Path(__file__).resolve().parents[1] /
+            "scripts/test-offline-activation.py")
+        runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runner)
+        config = deepcopy(CONFIG)
+        config.setdefault("candidate_build", {})["rpki_source"] = "routinator_snapshot"
+        self.report.write_text(json.dumps({"rpki": {"vrp_sha256": "test"},
+                                          "coverage": {tag: {} for tag in config["groups"]}}))
+        self.candidate_archive()
+        root = self.root / "acceptance"
+        root.mkdir(mode=0o700)
+        shutil.copy2(self.root / sp.ARCHIVE, root / sp.ARCHIVE)
+        original = sp.candidate_lease
+
+        def lease(path, *args, **kwargs):
+            if path == root:
+                return nullcontext()
+            return original(path, *args, **kwargs)
+
+        with patch.object(runner.rl, "assert_idle"), \
+             patch.object(sp, "require_candidate"), \
+             patch.object(sp, "candidate_lease", side_effect=lease), \
+             patch.object(sp.pp, "baseline_build", side_effect=AssertionError("unexpected build")), \
+             patch.object(sp.rh, "fetch_status", side_effect=AssertionError("unexpected network")):
+            fallback = runner.run(self.root, root, config)
+        self.assertEqual(runner.verify_active(root, sp.pp.sha256(self.trial))["sha256"],
+                         sp.pp.sha256(self.trial))
+        self.assertEqual(runner.verify_active(fallback, sp.pp.sha256(self.base))["sha256"],
+                         sp.pp.sha256(self.base))
+
     def test_changed_or_expired_inputs_fail_even_in_auto(self):
         self.prepare_base()
         with patch.object(sp, "inputs", return_value={"config": "different"}):
@@ -128,9 +163,43 @@ class StagedTests(unittest.TestCase):
             sp.activate(self.root, self.root, CONFIG, "auto")
         self.assertFalse((self.root / "publication").exists())
 
+    def test_candidate_pins_verified_baseline_without_selecting_it(self):
+        meta = self.candidate_archive()
+        with patch.object(sp, "candidate_lease", return_value=nullcontext()):
+            result = sp.activate(self.root, self.root, CONFIG, "candidate")
+        channel = self.root / "publication"
+        baseline = meta["files"][sp.NAMES["maxmind"]]["sha256"]
+        self.assertEqual(result["sha256"], sp.pp.sha256(self.trial))
+        self.assertEqual(json.loads((channel / "baseline-pin.json").read_text())["sha256"], baseline)
+        self.assertEqual(sp.pp.sha256(channel / "releases" / baseline / "geoip.dat"), baseline)
+        self.assertEqual(sp.pp.sha256(channel / "geoip.dat"), result["sha256"])
+        self.assertFalse((channel / "geoip.dat.bak").exists())
+        before = (channel / "latest.json").read_bytes()
+        with patch.object(sp, "candidate_lease", return_value=nullcontext()), \
+             patch.object(sp.pp, "select_and_publish", wraps=sp.pp.select_and_publish) as publish:
+            sp.activate(self.root, self.root, CONFIG, "candidate")
+            publish.assert_called_once()
+        self.assertEqual((channel / "latest.json").read_bytes(), before)
+
+    def test_corrupt_pinned_baseline_blocks_candidate_without_fallback(self):
+        meta = self.candidate_archive()
+        with patch.object(sp, "candidate_lease", return_value=nullcontext()):
+            sp.activate(self.root, self.root, CONFIG, "candidate")
+        channel = self.root / "publication"
+        baseline = meta["files"][sp.NAMES["maxmind"]]["sha256"]
+        (channel / "releases" / baseline / "geoip.dat").write_bytes(b"damaged")
+        before = (channel / "latest.json").read_bytes()
+        with patch.object(sp, "candidate_lease", return_value=nullcontext()), \
+             patch.object(sp.pp, "select_and_publish", wraps=sp.pp.select_and_publish) as publish:
+            with self.assertRaisesRegex(ValueError, "Invalid private release"):
+                sp.activate(self.root, self.root, CONFIG, "auto")
+            publish.assert_not_called()
+        self.assertEqual((channel / "latest.json").read_bytes(), before)
+
     def test_auto_does_not_retry_commit_failure(self):
         self.candidate_archive()
         with patch.object(sp, "candidate_lease", return_value=nullcontext()), \
+             patch.object(sp, "pin_prepared_baseline"), \
              patch.object(sp.pp, "select_and_publish", side_effect=OSError("disk failure")) as publish:
             with self.assertRaisesRegex(OSError, "disk failure"):
                 sp.activate(self.root, self.root, CONFIG, "auto")
@@ -250,6 +319,41 @@ class StagedTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unexpected evidence metadata for ripe-ris"):
             sp.check_added_routes(self.root, self.base, self.trial, valid, "require_valid",
                                   allow_unverified=True)
+
+    def test_offline_snapshot_activation_uses_semantic_digest_and_revalidates(self):
+        import rpki_snapshot as rs
+        now = datetime.now(timezone.utc)
+        counts = {key: 100 for key in sp.rh.KEYS}
+        accepted = {"validation_start": (now-timedelta(minutes=2)).isoformat(),
+                    "validation_done": (now-timedelta(minutes=1)).isoformat(),
+                    "counts": counts, "vrp_sha256": "old"}
+        snapshot = {"vrp_sha256": "old", "expires_at": (now+timedelta(hours=1)).isoformat(),
+                    "vrp_content_sha256": "same"}
+        meta = {"prepared_mode": "candidate", "generation": {},
+                "rpki_health": accepted, "rpki_snapshot": snapshot}
+        config = {"candidate_build": {"rpki_source": "routinator_snapshot", "rpki_mode": "require_valid",
+                                      "rpki_max_age_hours": 24, "allow_unverified_bgp": True}}
+        health = dict(accepted, vrp_sha256="new", validation_done=now.isoformat())
+        current = dict(snapshot, vrp_sha256="new")
+        with patch.object(sp, "require_candidate"), \
+             patch.object(sp, "generation_lock", return_value=nullcontext()), \
+             patch.object(sp, "current_generation", return_value=(self.root, {})), \
+             patch.object(sp, "freshness", return_value=[]), \
+             patch.object(sp, "check_live_health", side_effect=AssertionError("unexpected network")), \
+             patch.object(sp, "check_added_routes") as check:
+            with patch.object(rs, "leased_snapshot", return_value=nullcontext((self.root, current, None, health))):
+                with sp.candidate_lease(self.root, config, meta, self.root, self.base, self.trial):
+                    pass
+                check.assert_not_called()
+            current["vrp_content_sha256"] = "different"
+            with patch.object(rs, "leased_snapshot", return_value=nullcontext((self.root, current, None, health))):
+                with sp.candidate_lease(self.root, config, meta, self.root, self.base, self.trial):
+                    pass
+                check.assert_called_once()
+                check.side_effect = ValueError("changed authorization")
+                with self.assertRaisesRegex(ValueError, "changed authorization"):
+                    with sp.candidate_lease(self.root, config, meta, self.root, self.base, self.trial):
+                        self.fail("unexpected acceptance")
 
     def test_generation_changed_and_health_failure_reject_candidate(self):
         meta = self.candidate_archive()

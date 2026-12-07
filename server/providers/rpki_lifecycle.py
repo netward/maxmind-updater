@@ -32,7 +32,8 @@ HARDENING = (
     "RestrictNamespaces=yes", "RestrictRealtime=yes", "RestrictSUIDSGID=yes",
     "StateDirectory=routinator", "SystemCallArchitectures=native",
     "SystemCallErrorNumber=EPERM", "SystemCallFilter=@system-service",
-    "CapabilityBoundingSet=", "Nice=5", "CPUWeight=50", "IOWeight=50",
+    "CapabilityBoundingSet=", "Nice=0", "CPUWeight=100", "IOWeight=100",
+    "MemoryAccounting=yes", "IOAccounting=yes",
 )
 
 
@@ -78,7 +79,8 @@ def check_config():
                 "http-listen": ["127.0.0.1:8323"], "http-tls-listen": [],
                 "rtr-listen": [], "rtr-tls-listen": [],
                 "strict": True, "stale": "reject", "unsafe-vrps": "reject",
-                "allow-dubious-hosts": False, "exceptions": []}
+                "allow-dubious-hosts": False, "exceptions": [],
+                "disable-rrdp": False, "disable-rsync": False}
     for key, value in expected.items():
         if cfg.get(key) != value:
             raise ValueError(f"Managed Routinator requires {key} as configured on the test host")
@@ -96,6 +98,29 @@ def progress(message):
     print(f"[RPKI] {message}", file=sys.stderr, flush=True)
 
 
+USAGE_FIELDS = ("MemoryCurrent", "MemoryPeak", "MemorySwapCurrent",
+                "MemorySwapPeak", "CPUUsageNSec", "IOReadBytes", "IOWriteBytes")
+
+
+def report_usage(unit):
+    """Best-effort telemetry before --collect removes the transient unit."""
+    try:
+        result = command("systemctl", "show", unit,
+                         *("-p" + key for key in USAGE_FIELDS), timeout=5)
+        values = {}
+        for line in result.stdout.splitlines():
+            key, sep, value = line.partition("=")
+            if sep and key in USAGE_FIELDS and value.isascii() and value.isdecimal():
+                number = int(value)
+                if number < 2**64 - 1:
+                    values[key] = number
+        progress("Transient unit resource counters: " + json.dumps(values, sort_keys=True))
+    except InterruptedError:
+        raise
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        progress("Transient unit resource counters unavailable: " + type(exc).__name__)
+
+
 def retryable_status(exc):
     # 503: initial validation has not produced a payload.
     # 7, 28, 52, 56: connection/startup/receive failures.
@@ -108,30 +133,46 @@ def wait_completed(stage, unit, started, timeout):
     begin = time.monotonic()
     deadline = begin + timeout
     next_log = begin
-    progress(f"Waiting for initial validation; timeout={timeout}s")
+    next_usage = begin + 300
+    last_reason = None
+    polls = 0
+    unavailable = 0
+    progress(f"Waiting for network-backed validation; timeout={timeout}s")
     while time.monotonic() < deadline:
         assert_owned(unit)
         reason = "waiting for a fresh completed cycle"
+        polls += 1
         try:
             raw = rh.fetch_status(stage, startup=True)
         except subprocess.CalledProcessError as exc:
             if not retryable_status(exc):
                 raise ValueError(f"Routinator status request failed: curl={exc.returncode}, "
                                  f"HTTP={exc.stdout or 'unknown'}, {exc.stderr or ''}") from exc
-            reason = "HTTP 503 (initial validation)" if exc.returncode == 22 else f"API not ready (curl={exc.returncode})"
+            unavailable += 1
+            reason = "initial validation in progress (HTTP 503 expected)" if exc.returncode == 22 else f"API not ready (curl={exc.returncode})"
         else:
             if raw.get("lastUpdateStart") and raw.get("lastUpdateDone"):
-                start = rh.stamp(raw["lastUpdateStart"])
                 done = rh.stamp(raw["lastUpdateDone"])
-                if started <= start <= done:
-                    progress(f"Validation completed; elapsed={int(time.monotonic()-begin)}s")
-                    return
+                if done >= started:
+                    if rs.network_cycle(raw):
+                        progress(f"Validation completed; elapsed={int(time.monotonic()-begin)}s; "
+                                 f"polls={polls}, unavailable={unavailable}")
+                        return
+                    reason = "cached initial validation complete; waiting for network-backed cycle"
         now = time.monotonic()
-        if now >= next_log:
-            progress(f"{reason}; elapsed={int(now-begin)}s, remaining={max(0, int(deadline-now))}s")
-            next_log = now + 30
-        time.sleep(min(2, max(0, deadline - now)))
-    raise ValueError("Timed out waiting for a new completed Routinator validation")
+        if now >= next_log or reason != last_reason:
+            progress(f"{reason}; elapsed={int(now-begin)}s, remaining={max(0, int(deadline-now))}s; "
+                     f"polls={polls}, unavailable={unavailable}")
+            next_log = now + 120
+            last_reason = reason
+        if now >= next_usage:
+            report_usage(unit)
+            next_usage = now + 300
+        interval = 2 if now-begin < 30 else 10
+        time.sleep(min(interval, max(0, deadline - now)))
+    report_usage(unit)
+    raise ValueError(f"Timed out waiting for a network-backed Routinator validation "
+                     f"after {timeout}s; polls={polls}, unavailable={unavailable}; unit={unit}")
 
 
 @contextmanager
@@ -146,9 +187,11 @@ def defer_interrupts():
 
 
 @contextmanager
-def managed_session(stage, timeout=1800):
+def managed_session(stage, timeout=1800, *, validation_threads=None):
     if type(timeout) is not int or not 60 <= timeout <= 3600:
         raise ValueError("Validation timeout must be 60..3600 seconds")
+    if validation_threads is not None and (type(validation_threads) is not int or validation_threads not in (1, 2)):
+        raise ValueError("Experimental validation thread override must be 1 or 2")
     check_config()
     assert_idle()
     unit = "mmu-routinator-session-" + uuid.uuid4().hex + ".service"
@@ -156,7 +199,11 @@ def managed_session(stage, timeout=1800):
     args = ["systemd-run", "--quiet", "--collect", "--unit=" + unit,
             "--service-type=exec", "--property=RuntimeMaxSec=" + str(timeout + 300) + "s"]
     args.extend("--property=" + p for p in HARDENING)
-    args.extend(["/usr/bin/routinator", "--config=" + str(CONFIG), "--syslog", "server"])
+    args.extend(["/usr/bin/routinator", "--config=" + str(CONFIG), "--syslog"])
+    if validation_threads is not None:
+        args.append("--validation-threads=" + str(validation_threads))
+        progress(f"Experimental validation thread override: {validation_threads}")
+    args.append("server")
     print(f"Starting managed Routinator: {unit}", flush=True)
     try:
         with defer_interrupts():
@@ -165,6 +212,7 @@ def managed_session(stage, timeout=1800):
         progress("Downloading coherent status and VRP export")
         yield started
         assert_owned(unit)
+        report_usage(unit)
     finally:
         # A unique unit name avoids stopping any pre-existing instance. Even
         # on ambiguous start failure, only our own transient unit is targeted.
@@ -185,6 +233,8 @@ def main():
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--validation-timeout", type=int, default=1800)
+    parser.add_argument("--validation-threads", type=int, choices=(1, 2),
+                        help="Override threads for this transient capture only")
     args = parser.parse_args()
     old = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
@@ -195,7 +245,8 @@ def main():
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             progress("Checking previous snapshot and count history")
             result = rs.capture(args.root, config,
-                                session=lambda stage: managed_session(stage, args.validation_timeout))
+                                session=lambda stage: managed_session(stage, args.validation_timeout,
+                                                                      validation_threads=args.validation_threads))
         progress("Snapshot committed")
         print(json.dumps(result, indent=2))
     except InterruptedError as exc:

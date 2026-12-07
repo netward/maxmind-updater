@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+from contextlib import closing
 import sys
 
 from import_evidence import asn, country
@@ -204,7 +205,7 @@ def run(base, database, config):
     result = {"schema_version": 1,
               "country_semantics": "geoname_id geolocation; no registration/ASN union",
               "groups": groups, "families": {}}
-    with sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("BEGIN")
         source = db.execute("SELECT source,input_sha256,checksum_matched FROM dataset").fetchall()
         if len(source) != 1 or source[0][0] != "ipinfo-lite" or source[0][2] != 1:

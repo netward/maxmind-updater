@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import json
+import zipfile
+import hashlib
 import sys
 import tempfile
 import unittest
@@ -66,7 +68,8 @@ class SnapshotTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "pointer failure"):
                 self.capture()
         self.assertEqual((directory / "current.json").read_bytes(), pointer)
-        self.assertEqual(rs.current(directory, CONFIG)[1], first)
+        with rs.leased_snapshot(self.root, CONFIG) as (_, current, _, _):
+            self.assertEqual(current, first)
 
     def test_corruption_and_expiration_fail_closed(self):
         first = self.capture()
@@ -74,11 +77,24 @@ class SnapshotTests(unittest.TestCase):
         future = rs.rh.stamp(first["expires_at"]) + timedelta(seconds=1)
         with self.assertRaisesRegex(ValueError, "expired"):
             rs.current(directory, CONFIG, now=future)
-        self.assertEqual(rs.current(directory, CONFIG, require_fresh=False, now=future)[1], first)
+        old = rs.current(directory, CONFIG, require_fresh=False, now=future)
+        try:
+            self.assertEqual(old[1], first)
+        finally:
+            old[2].close()
         path = directory / first["generation"] / "vrps.json"
         path.write_bytes(b"corrupt")
         with self.assertRaisesRegex(ValueError, "checksum mismatch"):
             rs.current(directory, CONFIG)
+
+    def test_corrupted_disk_index_rejected(self):
+        first = self.capture()
+        path = rs.store(self.root) / first["generation"] / "vrps.sqlite3"
+        with path.open("ab") as handle:
+            handle.write(b"corrupt")
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            with rs.leased_snapshot(self.root, CONFIG):
+                self.fail("unexpected acceptance")
 
     def test_content_digest_is_semantic(self):
         rows = [{"prefix": "8.8.8.0/24", "asn": "AS15169", "maxLength": 26},
@@ -88,6 +104,117 @@ class SnapshotTests(unittest.TestCase):
         c = VRPs([dict(rows[0], maxLength=25), rows[1]], 3, "c")
         self.assertEqual(rs.content_digest(a), rs.content_digest(b))
         self.assertNotEqual(rs.content_digest(a), rs.content_digest(c))
+
+    def test_retention_dry_run_and_apply_keep_current_newest_and_pinned(self):
+        generations = [self.capture() for _ in range(5)]
+        directory = rs.store(self.root)
+        now = datetime.now(timezone.utc) + timedelta(days=3)
+        pin = generations[0]["generation"]
+        expected = generations[1]["generation"]
+        pointer = (directory / "current.json").read_bytes()
+        plan = rs.prune(self.root, CONFIG, keep_last=3, protect=[pin], now=now)
+        self.assertEqual(plan["targets"], [expected])
+        self.assertTrue((directory / expected).is_dir())
+        result = rs.prune(self.root, CONFIG, dry_run=False, keep_last=3, protect=[pin], now=now)
+        self.assertEqual(result["targets"], [expected])
+        self.assertFalse((directory / expected).exists())
+        self.assertEqual((directory / "current.json").read_bytes(), pointer)
+        self.assertTrue((directory / pin).exists())
+        with rs.leased_snapshot(self.root, CONFIG) as (_, current, _, _):
+            self.assertEqual(current, generations[-1])
+
+    def test_retention_prepared_archive_protects_old_generation(self):
+        first, second, third = [self.capture() for _ in range(3)]
+        data = b"test"
+        names = ("geoip-baseline.dat", "geoip-candidate.dat", "candidate-report.json")
+        meta = {"schema_version": 1, "prepared_mode": "candidate",
+                "rpki_snapshot": first,
+                "files": {name: {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+                          for name in names}}
+        archive = self.root / "prepared-publication.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("metadata.json", json.dumps(meta))
+            for name in names:
+                z.writestr(name, data)
+        archive.chmod(0o600)
+        now = datetime.now(timezone.utc) + timedelta(days=3)
+        plan = rs.prune(self.root, CONFIG, keep_last=2, now=now)
+        self.assertEqual(plan["targets"], [])
+        self.assertIn(first["generation"], plan["protected"])
+
+    def test_retention_corruption_unknown_entries_and_lease_fail_closed(self):
+        first, second, third = [self.capture() for _ in range(3)]
+        directory = rs.store(self.root)
+        now = datetime.now(timezone.utc) + timedelta(days=3)
+        with rs.leased_snapshot(self.root, CONFIG):
+            with self.assertRaises(BlockingIOError):
+                rs.prune(self.root, CONFIG, dry_run=False, keep_last=2, now=now)
+        orphan = directory / ".capture-interrupted"
+        orphan.mkdir()
+        with self.assertRaisesRegex(ValueError, "Unknown or incomplete"):
+            rs.prune(self.root, CONFIG, dry_run=False, keep_last=2, now=now)
+        orphan.rmdir()
+        path = directory / first["generation"] / "vrps.json"
+        path.write_bytes(b"corrupt")
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            rs.prune(self.root, CONFIG, dry_run=False, keep_last=2, now=now)
+        self.assertTrue(path.exists())
+
+    def test_retention_interrupted_deletion_can_resume_explicitly(self):
+        first, second, third = [self.capture() for _ in range(3)]
+        directory = rs.store(self.root)
+        now = datetime.now(timezone.utc) + timedelta(days=3)
+        name = first["generation"]
+        quarantine = directory / (".prune-" + name)
+        pointer = (directory / "current.json").read_bytes()
+        def interrupted(path):
+            self.assertEqual(path, quarantine)
+            (path / "vrps.json").unlink()
+            raise OSError("interrupted deletion")
+        with patch.object(rs.shutil, "rmtree", side_effect=interrupted):
+            with self.assertRaisesRegex(OSError, "interrupted"):
+                rs.prune(self.root, CONFIG, dry_run=False, keep_last=2, now=now)
+        self.assertFalse((directory / name).exists())
+        self.assertTrue(quarantine.is_dir())
+        self.assertEqual((directory / "current.json").read_bytes(), pointer)
+        with rs.leased_snapshot(self.root, CONFIG) as (_, current, _, _):
+            self.assertEqual(current, third)
+        with self.assertRaisesRegex(ValueError, "Interrupted retention"):
+            rs.prune(self.root, CONFIG, keep_last=2, now=now)
+        plan = rs.prune(self.root, CONFIG, keep_last=2, now=now, resume_prune=True)
+        self.assertEqual(plan["resume_targets"], [name])
+        self.assertTrue(quarantine.exists())
+        with self.assertRaisesRegex(ValueError, "protected RPKI generation missing"):
+            rs.prune(self.root, CONFIG, dry_run=False, keep_last=2, now=now,
+                     resume_prune=True, protect=[name])
+        self.assertTrue(quarantine.exists())
+        rs.prune(self.root, CONFIG, dry_run=False, keep_last=2, now=now, resume_prune=True)
+        self.assertFalse(quarantine.exists())
+        self.assertEqual((directory / "current.json").read_bytes(), pointer)
+
+    def test_retention_resume_rejects_unsafe_quarantine(self):
+        first, second, third = [self.capture() for _ in range(3)]
+        directory = rs.store(self.root)
+        now = datetime.now(timezone.utc) + timedelta(days=3)
+        name = first["generation"]
+        quarantine = directory / (".prune-" + name)
+        (directory / name).rename(quarantine)
+        path = quarantine / "vrps.json"
+        path.unlink()
+        path.symlink_to(directory / third["generation"] / "vrps.json")
+        with self.assertRaisesRegex(ValueError, "Unsafe quarantine payload"):
+            rs.prune(self.root, CONFIG, dry_run=False, keep_last=2, now=now,
+                     resume_prune=True)
+        self.assertTrue(quarantine.exists())
+        self.assertTrue(path.is_symlink())
+        self.assertTrue((directory / third["generation"] / "vrps.json").is_file())
+
+    def test_retention_young_snapshots_and_invalid_settings(self):
+        first, second, third = [self.capture() for _ in range(3)]
+        self.assertEqual(rs.prune(self.root, CONFIG, keep_last=2)["targets"], [])
+        for kwargs in ({"keep_last": 1}, {"min_age_hours": 24}, {"protect": ["missing"]}):
+            with self.assertRaises(ValueError):
+                rs.prune(self.root, CONFIG, **kwargs)
 
     def test_writer_cannot_run_during_read_lease(self):
         self.capture()

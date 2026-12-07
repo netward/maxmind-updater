@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+from contextlib import closing
 import sys
 import tempfile
 import unittest
@@ -25,7 +26,7 @@ class ProviderTests(unittest.TestCase):
         return import_source(source, self.file, self.out, **kwargs)
 
     def query(self, sql):
-        with sqlite3.connect(self.out) as db:
+        with closing(sqlite3.connect(self.out)) as db:
             return db.execute(sql).fetchall()
 
     def test_ipinfo_both_families_and_unknown(self):
