@@ -79,3 +79,37 @@ crash-recovery mechanism: SIGKILL/power loss can leave a partial flat switch.
 The next stage must introduce persistent intent, recovery, coordination with
 daily writers, and retention pins before any live switching. No assertion
 that these elapsed times satisfy P2.8, and no client propagation measurement.
+
+
+## P2.7c — isolated durable intent and crash recovery
+
+Checkout-only `scripts/rehearse_public_crash.py --target <historical-public-sha>`
+reuses the read-only source copy and the global lock from P2.7b. It creates a new
+private workspace and kills only its own forked child at two explicit
+checkpoints (version.json, latest.json). The parent verifies recovery and a
+second idempotent recovery, completes the round trip, and leaves JSON evidence.
+The reported switch durations include fault injection, recovery and retry;
+the separate recovery_seconds measure recovery alone. No production switch
+command is exposed.
+
+Before changing any endpoint, stage both old and new bytes with SHA256 records
+under .publication-preparing, fsync files and directory, rename to
+.publication-txn, fsync publication directory. The old backup may be absent.
+Verify all snapshots, digest linkage, version and manifest, and require every
+live endpoint to match a known old/new value. Apply copies from retained
+snapshots with latest.json last, fsync after replacement; do not consume
+snapshots. After interruption, the observed latest.json selects old (rollback)
+or new (roll-forward); verify the selected channel then retire the journal by
+rename to .publication-done before deleting it. If killed during recovery, retry
+using the same snapshots. Corrupt or unknown state fails closed. Leftover
+preparing/done directories are deliberately blocked for inspection, not removed
+automatically. A partial scratch copy inside the pending journal is discarded
+only after validating the other journal records.
+
+Tests use actual SIGKILL at each durable intent/endpoint boundary and during
+recovery, corrupt journal, unknown live bytes, absent backup, pending-state
+rejection and abandoned preparation/cleanup. Scope is trusted root-owned
+isolated copies, not adversarial root modification, power-loss certification,
+full atomicity for legacy HTTP clients or production writer/retention
+coordination. Production ACL preservation, boot recovery integration, cleanup
+recovery and independent pinned baseline remain future work.
