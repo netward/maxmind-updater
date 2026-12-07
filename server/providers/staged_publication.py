@@ -57,8 +57,8 @@ def archive_target(root):
 
 def require_candidate(config):
     pp.candidate_gate(config)
-    if not rh.settings(config)["enabled"] or config["candidate_build"].get("rpki_source") != "routinator_http":
-        raise ValueError("Staged candidate requires live Routinator health gate")
+    if not rh.settings(config)["enabled"] or config["candidate_build"].get("rpki_source") not in ("routinator_http", "routinator_snapshot"):
+        raise ValueError("Staged candidate requires verified Routinator health gate")
 
 
 def accepted_health(root):
@@ -255,19 +255,28 @@ def prepare(base, root, config, mode, builder=None):
                     evidence, generation = current_generation(store(root))
                     if generation is None:
                         raise ValueError("Missing provider generation")
-                    dat = pp.verify_candidate(bundle, base, config, builder,
-                                              root / "vrps.json", generation)
-                    health = accepted_health(root)
-                    report = json.loads((bundle / "candidate-report.json").read_text())
-                    if report["rpki"]["vrp_sha256"] != health["vrp_sha256"]:
-                        raise ValueError("Candidate health provenance mismatch")
-                    check_live_health(root, config, health, stage, evidence,
-                                      bundle / NAMES["maxmind"], dat)
-                    saving = True
-                    return finish("candidate", {NAMES["maxmind"]: bundle / NAMES["maxmind"],
-                                  NAMES["candidate"]: dat,
-                                  "candidate-report.json": bundle / "candidate-report.json"},
-                                  {"generation": generation, "rpki_health": health})
+                    with ExitStack() as stack:
+                        if config["candidate_build"].get("rpki_source") == "routinator_snapshot":
+                            from rpki_snapshot import leased_snapshot
+                            _, snapshot, vrps, health = stack.enter_context(leased_snapshot(root, config))
+                            dat = pp.verify_candidate(bundle, base, config, builder, None, generation, vrps=vrps)
+                            extra = {"rpki_snapshot": snapshot}
+                        else:
+                            dat = pp.verify_candidate(bundle, base, config, builder,
+                                                      root / "vrps.json", generation)
+                            health = accepted_health(root)
+                            extra = {}
+                        report = json.loads((bundle / "candidate-report.json").read_text())
+                        if report["rpki"]["vrp_sha256"] != health["vrp_sha256"]:
+                            raise ValueError("Candidate health provenance mismatch")
+                        if not extra:
+                            check_live_health(root, config, health, stage, evidence,
+                                              bundle / NAMES["maxmind"], dat)
+                        saving = True
+                        return finish("candidate", {NAMES["maxmind"]: bundle / NAMES["maxmind"],
+                                      NAMES["candidate"]: dat,
+                                      "candidate-report.json": bundle / "candidate-report.json"},
+                                      {"generation": generation, "rpki_health": health, **extra})
             except ERRORS as exc:
                 if mode != "auto" or saving:
                     raise
@@ -286,10 +295,42 @@ def candidate_lease(root, config, meta, stage, baseline=None, candidate=None):
         evidence, generation = current_generation(directory)
         if generation is None or generation != meta["generation"] or freshness(generation, config):
             raise ValueError("Prepared provider generation changed or expired")
-        check_live_health(root, config, meta["rpki_health"], stage, evidence, baseline, candidate)
-        if freshness(generation, config):
-            raise ValueError("Prepared provider generation expired during revalidation")
-        yield
+        if config["candidate_build"].get("rpki_source") == "routinator_snapshot":
+            from rpki_snapshot import leased_snapshot
+            prepared = meta["rpki_snapshot"]
+            accepted = meta["rpki_health"]
+            now = datetime.now(timezone.utc)
+            age = config["candidate_build"].get("rpki_max_age_hours", 24)
+            if (prepared["vrp_sha256"] != accepted["vrp_sha256"]
+                    or now > min(rh.stamp(prepared["expires_at"]),
+                                 rh.stamp(accepted["validation_start"]) + timedelta(hours=age))):
+                raise ValueError("Prepared RPKI snapshot expired or mismatched; prepare again")
+            with leased_snapshot(root, config) as (_, current, vrps, health):
+                if rh.stamp(health["validation_done"]) < rh.stamp(accepted["validation_done"]):
+                    raise ValueError("RPKI validation moved backwards")
+                previous, latest = rh.counts(accepted["counts"]), rh.counts(health["counts"])
+                drop = rh.settings(config)["max_drop_percent"]
+                if any((previous[k] - latest[k]) * 100 > previous[k] * drop for k in previous):
+                    raise ValueError("RPKI regression since preparation")
+                if current["vrp_content_sha256"] != prepared["vrp_content_sha256"]:
+                    if evidence is None or baseline is None or candidate is None:
+                        raise ValueError("Missing revalidation evidence")
+                    _, allow = pp.candidate_settings(config)
+                    check_added_routes(evidence, baseline, candidate, vrps,
+                                       config["candidate_build"]["rpki_mode"], allow_unverified=allow)
+                now = datetime.now(timezone.utc)
+                if (now > min(rh.stamp(current["expires_at"]),
+                              rh.stamp(health["validation_start"]) + timedelta(hours=age),
+                              rh.stamp(prepared["expires_at"]),
+                              rh.stamp(accepted["validation_start"]) + timedelta(hours=age))
+                        or freshness(generation, config, now)):
+                    raise ValueError("Evidence expired during offline revalidation")
+                yield
+        else:
+            check_live_health(root, config, meta["rpki_health"], stage, evidence, baseline, candidate)
+            if freshness(generation, config):
+                raise ValueError("Prepared provider generation expired during revalidation")
+            yield
 
 
 def activate(base, root, config, mode):
