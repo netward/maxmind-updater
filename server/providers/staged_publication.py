@@ -333,6 +333,41 @@ def candidate_lease(root, config, meta, stage, baseline=None, candidate=None):
             yield
 
 
+def pin_prepared_baseline(root, config, baseline, stage):
+    """Preserve the verified staged baseline without selecting it as active.
+
+    The caller holds the updater lock and has checked the prepared inputs
+    and baseline hash. Use the normal publisher in a private scratch channel
+    to validate and create the immutable release; move only that release.
+    Never copy scratch flat endpoints or its latest.json into the real channel.
+    """
+    from fetch_providers import private_dir
+    from private_retention import release_record
+
+    channel = private_dir(root / "publication")
+    releases = channel / "releases"
+    if releases.is_symlink() or (releases.exists() and not releases.is_dir()):
+        raise ValueError("Unsafe private release store")
+    releases.mkdir(mode=0o755, exist_ok=True)
+    digest = pp.sha256(baseline)
+    target = releases / digest
+    if not target.exists() and not target.is_symlink():
+        with tempfile.TemporaryDirectory(prefix=".baseline-release-", dir=stage) as tmp:
+            scratch = Path(tmp)
+            manifest = pp.select_and_publish(baseline, config, scratch / "publication", scratch)
+            if manifest["sha256"] != digest:
+                raise ValueError("Unexpected staged baseline digest")
+            source = scratch / "publication" / "releases" / digest
+            release_record(source)
+            if target.exists() or target.is_symlink():
+                raise ValueError("Baseline release appeared during commit")
+            os.rename(source, target)
+            fsync_dir(releases)
+            fsync_dir(channel)
+    release_record(target)
+    pin_baseline(root, digest)
+
+
 def activate(base, root, config, mode):
     root = pp.private_root(root)
     pp.configured_groups(config)
@@ -352,6 +387,10 @@ def activate(base, root, config, mode):
             def commit(dat, actual):
                 if meta["inputs"] != inputs(base, config):
                     raise ValueError("Activation inputs changed")
+                if actual == "candidate":
+                    pin_prepared_baseline(root, config, baseline, stage)
+                    if meta["inputs"] != inputs(base, config):
+                        raise ValueError("Activation inputs changed during baseline staging")
                 manifest = pp.select_and_publish(dat, config, root / "publication", stage)
                 if actual == "maxmind":
                     pin_baseline(root, manifest["sha256"])
