@@ -1,0 +1,155 @@
+from contextlib import nullcontext
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import json
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server/providers"))
+import staged_publication as sp
+from test_private_publication import CONFIG, dat
+
+INPUTS = {"maxmind": {"csv": "same"}, "config": "same", "code": {}, "policy": "same"}
+
+
+class StagedTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.builder = self.root / "builder"
+        self.builder.write_text("test")
+        self.builder.chmod(0o700)
+        self.base = dat(self.root / "base.dat", ["8.8.8.0/24"])
+        self.trial = dat(self.root / "trial.dat", ["8.8.8.0/24", "8.8.9.0/24"])
+        self.report = self.root / "report.json"
+        self.report.write_text('{"rpki":{"vrp_sha256":"test"}}')
+        self.patches = [
+            patch.object(sp, "inputs", return_value=INPUTS),
+            patch.object(sp.pp, "baseline_build", return_value=self.base),
+            patch.object(sp.shutil, "disk_usage", return_value=type("Disk", (), {"free": 8 * 1024**3})())
+        ]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def prepare_base(self):
+        return sp.prepare(self.root, self.root, CONFIG, "maxmind", self.builder)
+
+    def candidate_archive(self):
+        files = {sp.NAMES["maxmind"]: self.base, sp.NAMES["candidate"]: self.trial,
+                 "candidate-report.json": self.report}
+        meta = {"schema_version": 1, "prepared_mode": "candidate",
+                "prepared_at": datetime.now(timezone.utc).isoformat(),
+                "inputs": INPUTS, "builder_sha256": sp.pp.sha256(self.builder),
+                "files": {k: sp.record(p, sp.MAX_DAT) for k, p in files.items()},
+                "generation": {}, "rpki_health": {}}
+        sp.save_archive(self.root, meta, files)
+        return meta
+
+    def test_prepare_does_not_publish_and_activation_does_not_build(self):
+        meta = self.prepare_base()
+        self.assertEqual(meta["prepared_mode"], "maxmind")
+        self.assertFalse((self.root / "publication").exists())
+        self.assertEqual((self.root / sp.ARCHIVE).stat().st_mode & 0o777, 0o600)
+        with patch.object(sp.pp, "baseline_build", side_effect=AssertionError("unexpected build")):
+            result = sp.activate(self.root, self.root, CONFIG, "maxmind")
+        self.assertEqual(result["sha256"], sp.pp.sha256(self.base))
+        self.assertEqual(json.loads((self.root / "publication/baseline-pin.json").read_text())["sha256"],
+                         result["sha256"])
+
+    def test_auto_prepare_fallback_and_strict_preserves_previous_slot(self):
+        self.prepare_base()
+        previous = (self.root / sp.ARCHIVE).read_bytes()
+        with patch.object(sp, "require_candidate", side_effect=ValueError("not ready")):
+            with self.assertRaisesRegex(ValueError, "not ready"):
+                sp.prepare(self.root, self.root, CONFIG, "candidate", self.builder)
+            self.assertEqual((self.root / sp.ARCHIVE).read_bytes(), previous)
+            self.assertEqual(sp.prepare(self.root, self.root, CONFIG, "auto", self.builder)["prepared_mode"], "maxmind")
+
+    def test_candidate_preparation_saves_both_verified_files(self):
+        bundle = self.root / "bundle"
+        bundle.mkdir()
+        (bundle / sp.NAMES["maxmind"]).write_bytes(self.base.read_bytes())
+        (bundle / sp.NAMES["candidate"]).write_bytes(self.trial.read_bytes())
+        (bundle / "candidate-report.json").write_bytes(self.report.read_bytes())
+        with patch.object(sp, "require_candidate"), \
+             patch.object(sp.pp, "BUILDER", self.builder), \
+             patch.object(sp.pp, "prepared_candidate", return_value=nullcontext(bundle)), \
+             patch.object(sp, "current_generation", return_value=(self.root, {"generation": 1})), \
+             patch.object(sp.pp, "verify_candidate", return_value=bundle / sp.NAMES["candidate"]) as verify, \
+             patch.object(sp, "accepted_health", return_value={"vrp_sha256": "test"}), \
+             patch.object(sp, "check_live_health"):
+            meta = sp.prepare(self.root, self.root, CONFIG, "candidate", self.builder)
+            verify.assert_called_once()
+        self.assertEqual(meta["prepared_mode"], "candidate")
+        self.assertEqual(set(meta["files"]), {sp.NAMES["maxmind"], sp.NAMES["candidate"], "candidate-report.json"})
+        self.assertFalse((self.root / "publication").exists())
+
+    def test_activation_switch_and_fallback_without_build(self):
+        self.candidate_archive()
+        with patch.object(sp, "candidate_lease", return_value=nullcontext()), \
+             patch.object(sp.pp, "baseline_build", side_effect=AssertionError("unexpected build")):
+            result = sp.activate(self.root, self.root, CONFIG, "candidate")
+        self.assertEqual(result["sha256"], sp.pp.sha256(self.trial))
+        with patch.object(sp, "candidate_lease", side_effect=ValueError("expired provider")), \
+             patch.object(sp.pp, "baseline_build", side_effect=AssertionError("unexpected build")):
+            with self.assertRaisesRegex(ValueError, "expired provider"):
+                sp.activate(self.root, self.root, CONFIG, "candidate")
+            self.assertEqual(json.loads((self.root / "publication/latest.json").read_text()), result)
+            fallback = sp.activate(self.root, self.root, CONFIG, "auto")
+        self.assertEqual(fallback["sha256"], sp.pp.sha256(self.base))
+
+    def test_changed_or_expired_inputs_fail_even_in_auto(self):
+        self.prepare_base()
+        with patch.object(sp, "inputs", return_value={"config": "different"}):
+            with self.assertRaisesRegex(ValueError, "changed"):
+                sp.activate(self.root, self.root, CONFIG, "auto")
+        meta = self.candidate_archive()
+        meta["prepared_at"] = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()
+        sp.save_archive(self.root, meta, {sp.NAMES["maxmind"]: self.base,
+                    sp.NAMES["candidate"]: self.trial, "candidate-report.json": self.report})
+        with self.assertRaisesRegex(ValueError, "expired"):
+            sp.activate(self.root, self.root, CONFIG, "auto")
+        self.assertFalse((self.root / "publication").exists())
+
+    def test_corrupt_baseline_rejected_before_publication(self):
+        meta = self.prepare_base()
+        with zipfile.ZipFile(self.root / sp.ARCHIVE, "w") as z:
+            z.writestr("metadata.json", json.dumps(meta))
+            z.writestr(sp.NAMES["maxmind"], b"x" * meta["files"][sp.NAMES["maxmind"]]["size"])
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            sp.activate(self.root, self.root, CONFIG, "auto")
+        self.assertFalse((self.root / "publication").exists())
+
+    def test_auto_does_not_retry_commit_failure(self):
+        self.candidate_archive()
+        with patch.object(sp, "candidate_lease", return_value=nullcontext()), \
+             patch.object(sp.pp, "select_and_publish", side_effect=OSError("disk failure")) as publish:
+            with self.assertRaisesRegex(OSError, "disk failure"):
+                sp.activate(self.root, self.root, CONFIG, "auto")
+            publish.assert_called_once()
+
+    def test_generation_changed_and_health_failure_reject_candidate(self):
+        meta = self.candidate_archive()
+        with patch.object(sp, "require_candidate"), \
+             patch.object(sp, "generation_lock", return_value=nullcontext()), \
+             patch.object(sp, "current_generation", return_value=(self.root, {"new": True})):
+            with self.assertRaisesRegex(ValueError, "changed or expired"):
+                with sp.candidate_lease(self.root, CONFIG, meta, self.root):
+                    self.fail("unexpected acceptance")
+        with patch.object(sp, "require_candidate"), \
+             patch.object(sp, "generation_lock", return_value=nullcontext()), \
+             patch.object(sp, "current_generation", return_value=(self.root, {})), \
+             patch.object(sp, "freshness", return_value=[]), \
+             patch.object(sp, "check_live_health", side_effect=ValueError("validator changed")):
+            with self.assertRaisesRegex(ValueError, "validator changed"):
+                with sp.candidate_lease(self.root, CONFIG, meta, self.root):
+                    self.fail("unexpected acceptance")
+
+
+if __name__ == "__main__":
+    unittest.main()
