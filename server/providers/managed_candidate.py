@@ -9,25 +9,27 @@ import tempfile
 import yaml
 from build_candidate import run, snapshot_hashes
 from import_evidence import checksum
-from contextlib import nullcontext
+from contextlib import nullcontext, contextmanager
 import hashlib
 import re
 import sys
 import shutil
 from fetch_providers import private_dir
 from sync_providers import leased_evidence, maintenance_settings, settings as sync_settings, FILES, regular, read_json, write_json, fsync_dir
-from rpki_guard import load_vrps
+from rpki_guard import load_vrps, refresh_local
 
 
 def settings(config):
     value = config.get("candidate_build", {})
-    if not isinstance(value, dict) or set(value) - {"enabled", "allow_unverified_bgp", "rpki_mode", "rpki_max_age_hours"}:
+    if not isinstance(value, dict) or set(value) - {"enabled", "allow_unverified_bgp", "rpki_mode", "rpki_max_age_hours", "rpki_source"}:
         raise ValueError("Invalid candidate_build options")
     for key in ("enabled", "allow_unverified_bgp"):
         if type(value.get(key, False)) is not bool:
             raise ValueError(f"candidate_build.{key} must be boolean")
     if value.get("rpki_mode", "off") not in ("off", "reject_invalid", "require_valid"):
         raise ValueError("Invalid candidate_build.rpki_mode")
+    if value.get("rpki_source", "file") not in ("file", "routinator_http"):
+        raise ValueError("Invalid candidate_build.rpki_source")
     age = value.get("rpki_max_age_hours", 24)
     if type(age) is not int or not 1 <= age <= 48:
         raise ValueError("Invalid candidate_build.rpki_max_age_hours")
@@ -85,14 +87,20 @@ def execute_with_evidence(base, root, config, policy, evidence, allow):
     builder = Path("/usr/local/bin/geoip")
     options = config.get("candidate_build", {})
     mode = options.get("rpki_mode", "off")
-    vrps = None if mode == "off" else load_vrps(root / "vrps.json", options.get("rpki_max_age_hours", 24))
+    vrps = None
+    if mode != "off":
+        age = options.get("rpki_max_age_hours", 24)
+        if options.get("rpki_source", "file") == "routinator_http":
+            vrps = refresh_local(root, age)
+        else:
+            vrps = load_vrps(root / "vrps.json", age)
     cache = maintenance_settings(config)["candidate_cache"]
     key = fingerprint(base, config, policy, evidence, builder, vrps) if cache else None
     if cache:
         bundle = cached_bundle(root, key)
         if bundle is not None:
             print(f"Private candidate unchanged; skipping rebuild: {bundle}", flush=True)
-            return
+            return bundle
     output = Path(tempfile.mkdtemp(prefix="run-", dir=root))
     try:
         run(base, evidence / "ipinfo.sqlite3", config, policy, evidence, output,
@@ -105,12 +113,15 @@ def execute_with_evidence(base, root, config, policy, evidence, allow):
         shutil.rmtree(output)
         raise
     print(f"Private candidate bundle: {output / 'candidate'}", flush=True)
+    return output / "candidate"
 
 
-def execute(base, root, config):
+@contextmanager
+def prepared_candidate(base, root, config):
     enabled, allow = settings(config)
     if not enabled:
         print("Private candidate build disabled", flush=True)
+        yield None
         return
     root = Path(root)
     if root.is_symlink():
@@ -125,7 +136,12 @@ def execute(base, root, config):
     policy["rules"] = [r for r in policy["rules"] if r["group"] in config["groups"]]
     lease = leased_evidence(root, config) if sync_settings(config)[0] else nullcontext(root / "evidence")
     with lease as evidence:
-        execute_with_evidence(base, root, config, policy, evidence, allow)
+        yield execute_with_evidence(base, root, config, policy, evidence, allow)
+
+
+def execute(base, root, config):
+    with prepared_candidate(base, root, config) as bundle:
+        return bundle
 
 
 def main():

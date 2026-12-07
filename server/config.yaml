@@ -75,6 +75,9 @@ disk_guard:
 candidate_build:
   enabled: false
   allow_unverified_bgp: false
+  rpki_mode: "off"
+  rpki_source: file
+  rpki_max_age_hours: 24
 
 # Separate opt-in daily refresh of private evidence generations.
 provider_sync:
