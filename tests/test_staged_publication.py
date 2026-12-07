@@ -251,6 +251,41 @@ class StagedTests(unittest.TestCase):
             sp.check_added_routes(self.root, self.base, self.trial, valid, "require_valid",
                                   allow_unverified=True)
 
+    def test_offline_snapshot_activation_uses_semantic_digest_and_revalidates(self):
+        import rpki_snapshot as rs
+        now = datetime.now(timezone.utc)
+        counts = {key: 100 for key in sp.rh.KEYS}
+        accepted = {"validation_start": (now-timedelta(minutes=2)).isoformat(),
+                    "validation_done": (now-timedelta(minutes=1)).isoformat(),
+                    "counts": counts, "vrp_sha256": "old"}
+        snapshot = {"vrp_sha256": "old", "expires_at": (now+timedelta(hours=1)).isoformat(),
+                    "vrp_content_sha256": "same"}
+        meta = {"prepared_mode": "candidate", "generation": {},
+                "rpki_health": accepted, "rpki_snapshot": snapshot}
+        config = {"candidate_build": {"rpki_source": "routinator_snapshot", "rpki_mode": "require_valid",
+                                      "rpki_max_age_hours": 24, "allow_unverified_bgp": True}}
+        health = dict(accepted, vrp_sha256="new", validation_done=now.isoformat())
+        current = dict(snapshot, vrp_sha256="new")
+        with patch.object(sp, "require_candidate"), \
+             patch.object(sp, "generation_lock", return_value=nullcontext()), \
+             patch.object(sp, "current_generation", return_value=(self.root, {})), \
+             patch.object(sp, "freshness", return_value=[]), \
+             patch.object(sp, "check_live_health", side_effect=AssertionError("unexpected network")), \
+             patch.object(sp, "check_added_routes") as check:
+            with patch.object(rs, "leased_snapshot", return_value=nullcontext((self.root, current, None, health))):
+                with sp.candidate_lease(self.root, config, meta, self.root, self.base, self.trial):
+                    pass
+                check.assert_not_called()
+            current["vrp_content_sha256"] = "different"
+            with patch.object(rs, "leased_snapshot", return_value=nullcontext((self.root, current, None, health))):
+                with sp.candidate_lease(self.root, config, meta, self.root, self.base, self.trial):
+                    pass
+                check.assert_called_once()
+                check.side_effect = ValueError("changed authorization")
+                with self.assertRaisesRegex(ValueError, "changed authorization"):
+                    with sp.candidate_lease(self.root, config, meta, self.root, self.base, self.trial):
+                        self.fail("unexpected acceptance")
+
     def test_generation_changed_and_health_failure_reject_candidate(self):
         meta = self.candidate_archive()
         with patch.object(sp, "require_candidate"), \
