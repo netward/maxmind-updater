@@ -199,6 +199,7 @@ class StagedTests(unittest.TestCase):
     def test_auto_does_not_retry_commit_failure(self):
         self.candidate_archive()
         with patch.object(sp, "candidate_lease", return_value=nullcontext()), \
+             patch.object(sp, "pin_prepared_baseline"), \
              patch.object(sp.pp, "select_and_publish", side_effect=OSError("disk failure")) as publish:
             with self.assertRaisesRegex(OSError, "disk failure"):
                 sp.activate(self.root, self.root, CONFIG, "auto")
