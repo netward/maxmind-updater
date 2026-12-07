@@ -24,9 +24,22 @@ for file in build_candidate.py managed_candidate.py sync_providers.py rpki_guard
   [[ -f "$SOURCE/providers/$file" ]] || { echo "Missing provider file: $file" >&2; exit 1; }
 done
 
-for unit in mmu-geodb-prepare.service mmu-geodb-activate.service; do
-  [[ -f "$SCRIPT_DIR/systemd/$unit" ]] || { echo "Missing staged unit: $unit" >&2; exit 1; }
+for unit in maxmind-updater.service maxmind-updater.timer mmu-provider-sync.service mmu-provider-sync.timer mmu-geodb-prepare.service mmu-geodb-activate.service; do
+  [[ -f "$SCRIPT_DIR/systemd/$unit" ]] || { echo "Missing systemd unit: $unit" >&2; exit 1; }
 done
+
+# Do not replace code or unit files while any cooperating updater is using
+# them. The operator must also stop timers before upgrading an old install.
+# flock is supplied by util-linux on the supported distributions.
+if ! command -v flock >/dev/null 2>&1; then
+  echo 'Install util-linux before running the server installer' >&2
+  exit 1
+fi
+exec 9>/run/lock/maxmind-updater.lock
+if ! flock -n 9; then
+  echo 'Another MaxMind server operation is running; installation refused' >&2
+  exit 75
+fi
 
 if ! command -v apt-get >/dev/null 2>&1; then
   echo "This installer supports Ubuntu/Debian (apt-get) only" >&2
