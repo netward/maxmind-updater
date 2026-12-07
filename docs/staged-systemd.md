@@ -93,3 +93,43 @@ Verify source redistribution permissions before public integration;
 no license approval is implied by these tests. The production promoter,
 rollback and client-facing compatibility need an independent review.
 Actual age-eligible RPKI deletion remains untested on the host.
+
+## Systemd host acceptance and upgrade gate (2026-12-07, 7c0c61c)
+
+Host tests: 280/280 in 22.683s. The isolated systemd activation
+passed with runtime 20.587s, total 21.28s, CPU 20.524s, cgroup
+memory peak 137.2 MiB and zero swap. Active private DAT and archived
+prepared ZIP hashes matched the previous acceptance. Public DAT
+still equals the accepted MaxMind baseline (79c271d...); the flat
+file, latest.json and version.json agree. No active jobs. The
+packaged Routinator service is disabled and inactive. The existing
+MaxMind timer is enabled but has no scheduled next activation in the
+inventory; verify ActiveState before maintenance. Provider sync and
+both staged units are absent, as is the installed providers directory
+and default private root. New configuration sections are absent or
+null. Public data occupies 299 MiB; 33 GiB free on the root filesystem,
+but only 963 MiB available in /tmp (tmpfs).
+
+The installer now preflights all six installed unit files and acquires
+the same nonblocking updater lock before package or application
+changes. It refuses with exit 75 on contention. This protects
+cooperating operations, not arbitrary external writers. The installer
+is still not a transactional package manager. Stop scheduling before
+upgrade, ensure jobs are idle, preserve existing ACLs and take a
+root-only backup of the installation (including .env) and actual
+unit files/drop-ins. Do not copy test evidence into a public path.
+Keep the existing config and .env; no opt-in to additional sources
+or publication by default. Missing optional settings use code
+defaults; explicit YAML null may fail validation and must be fixed
+locally if present. Do not replace custom groups with the example.
+
+Merge the full tested stack as one integration PR against main;
+do not merge the intermediate draft versions separately into the
+public branch. Verify combined CI and review before merge. Code
+deployment and enabling public candidate publication are distinct
+operations. The former can preserve the existing public MaxMind
+channel; the latter needs source-license approval, scheduling and
+rollback design. No new timers should be enabled during upgrade.
+After upgrade compare public DAT, module, manifests, config and ACLs
+with the backup before testing a normal update. An idempotent
+private activation is not a first-time public release test.
