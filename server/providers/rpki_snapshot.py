@@ -10,6 +10,8 @@ import argparse
 import fcntl
 import hashlib
 import json
+import math
+from urllib.parse import urlsplit
 import os
 import re
 import stat
@@ -31,6 +33,47 @@ FILES = {"vrps.json": 256 * 1024**2, "status-before.json": 16 * 1024**2,
          "status.json": 16 * 1024**2, "health.json": 128 * 1024,
          "vrps.sqlite3": 512 * 1024**2}
 ERRORS = (ValueError, KeyError, TypeError, OSError, ProviderError, subprocess.SubprocessError, sqlite3.Error)
+
+
+def network_cycle(raw):
+    """0.16.2 initial cache-only run has no collector metrics.
+
+    Evidence of network attempts is necessary, not proof every repository
+    was updated. Existing health and freshness gates still apply.
+    """
+    for key in ("rrdp", "rsync"):
+        if not isinstance(raw.get(key), dict):
+            raise ValueError(f"Missing Routinator {key} update metrics")
+    return any(raw[key] for key in ("rrdp", "rsync"))
+
+
+def repository_summary(raw):
+    """Bounded diagnostic summary; omit URL paths, queries and credentials."""
+    rows = []
+    summary = {}
+    for kind in ("rrdp", "rsync"):
+        metrics = raw.get(kind, {})
+        if not isinstance(metrics, dict):
+            continue
+        failures = 0
+        for uri, item in metrics.items():
+            if not isinstance(item, dict):
+                continue
+            status = item.get("status")
+            if status not in ((200, 304) if kind == "rrdp" else (0,)):
+                failures += 1
+            duration = item.get("duration")
+            if type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0:
+                continue
+            try:
+                host = urlsplit(uri).hostname or "(unknown)"
+            except ValueError:
+                host = "(unknown)"
+            rows.append({"protocol": kind, "host": host[:253], "seconds": round(duration, 3),
+                         "status": status if type(status) is int else None})
+        summary[kind] = {"repositories": len(metrics), "failed": failures}
+    summary["slowest"] = sorted(rows, key=lambda x: x["seconds"], reverse=True)[:8]
+    return summary
 
 
 def policy(config):
@@ -204,6 +247,9 @@ def capture(root, config, *, session=None):
                 observed_after = datetime.now(timezone.utc)
                 after = rh.check_status(after_raw, options, age, previous, observed_after)
                 if started is not None:
+                    if not network_cycle(before_raw) or not network_cycle(after_raw):
+                        raise ValueError("Managed Routinator returned cache-only validation")
+                    print("[RPKI] Repository update summary: " + json.dumps(repository_summary(after_raw), sort_keys=True), flush=True)
                     for sample in (before, after):
                         if rh.stamp(sample["validation_done"]) < started:
                             raise ValueError("Managed Routinator did not complete a fresh validation")
