@@ -5,6 +5,8 @@ No real Candidate, production mode change, or redistribution authorization.
 """
 import argparse
 from contextlib import redirect_stdout
+from copy import deepcopy
+import os
 import fcntl
 import json
 from pathlib import Path
@@ -14,6 +16,7 @@ import time
 import rehearse_baseline_store as baseline
 import rehearse_public_rollback as rb
 import rehearse_public_crash as journal
+import release_retention as retention
 
 MODES = ("maxmind", "candidate", "auto")
 
@@ -84,7 +87,7 @@ def apply(config, store, fixture, mode="maxmind", *, eligible=False):
     return decision
 
 
-def rehearsal(config, parent, target):
+def rehearsal(config, parent, target, *, protect_baseline=False):
     evidence = {}
     def exercise(local, digest):
         root = journal.root_for(local)
@@ -108,6 +111,20 @@ def rehearsal(config, parent, target):
             activated = apply(local, store, fixture, "candidate", eligible=True)
             evidence.update(baseline_sha256=pin["sha256"], surrogate=fixture,
                             default_maxmind=True, strict_denial=True, activation=activated)
+            if protect_baseline:
+                retained = deepcopy(local)
+                retained["retention"] = {"enabled": True, "keep_last": 1, "min_age_hours": 48}
+                # Force the inactive baseline outside the ordinary newest set.
+                now = max(time.time_ns(), (root / "releases" / pin["sha256"]).stat().st_mtime_ns,
+                          (root / "releases" / digest).stat().st_mtime_ns) + 1
+                os.utime(root / "releases" / digest, ns=(now, now))
+                first = retention.run(retained, now_ns=now, protect_baseline=True)
+                later = retention.run(retained, now_ns=now + 49 * 3600 * 10**9,
+                                      protect_baseline=True)
+                if first or later or hashes(root / "releases" / pin["sha256"]) != pin["files"]:
+                    raise ValueError("Hot baseline retention failed")
+                evidence["retention"] = {"hot_baseline_preserved": True,
+                                         "simulated_hours": 49, "removed": later}
             return dict(activated)
         fallback = apply(local, store, evidence["surrogate"], "auto", eligible=False)
         if fallback["to"] != digest or fallback["selected_mode"] != "maxmind" or fallback["fallback_reason"] != "fixture_ineligible":
@@ -115,7 +132,7 @@ def rehearsal(config, parent, target):
         evidence["fallback"] = fallback
         return dict(fallback)
     result = rb.rehearse(config, parent, target, switch=exercise)
-    result["scope"] = "isolated-mode-policy"
+    result["scope"] = "isolated-hot-baseline-retention" if protect_baseline else "isolated-mode-policy"
     result["controller"] = evidence
     return result
 
@@ -124,13 +141,14 @@ def main():
     import yaml
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True, help="known historical MaxMind SHA256, surrogate only")
+    parser.add_argument("--protect-baseline", action="store_true", help="exercise isolated retention before fallback")
     args = parser.parse_args()
     try:
         with rb.LOCK.open("a") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             config = yaml.safe_load(Path("/opt/maxmind-updater/config.yaml").read_text(encoding="utf-8"))
             with redirect_stdout(sys.stderr):
-                result = rehearsal(config, Path("/root"), args.target)
+                result = rehearsal(config, Path("/root"), args.target, protect_baseline=args.protect_baseline)
         print(json.dumps(result, indent=2))
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, yaml.YAMLError) as exc:
         parser.exit(1, f"Mode rehearsal rejected: {exc}\n")
