@@ -13,7 +13,7 @@ SOURCE="$REPO_ROOT/server"
 DEST="/opt/maxmind-updater"
 
 for file in downloader.py verify.py extract.py generate_asn_groups.py \
-            build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py generate_module.py release_retention.py build_cache.py disk_guard.py config.yaml bin/update-all.sh bin/sync-providers.sh .env.example; do
+            build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py generate_module.py release_retention.py build_cache.py disk_guard.py config.yaml bin/update-all.sh bin/sync-providers.sh .env.example geodb-stage.env.example; do
   if [[ ! -f "$SOURCE/$file" ]]; then
     echo "Missing source file: $SOURCE/$file" >&2
     exit 1
@@ -22,6 +22,10 @@ done
 
 for file in build_candidate.py managed_candidate.py sync_providers.py rpki_guard.py routinator_health.py private_publication.py private_retention.py staged_publication.py compare_providers.py reconcile_providers.py organization_policy.py organization-policy.json fetch_providers.py fetch_bgp.py import_evidence.py; do
   [[ -f "$SOURCE/providers/$file" ]] || { echo "Missing provider file: $file" >&2; exit 1; }
+done
+
+for unit in mmu-geodb-prepare.service mmu-geodb-activate.service; do
+  [[ -f "$SCRIPT_DIR/systemd/$unit" ]] || { echo "Missing staged unit: $unit" >&2; exit 1; }
 done
 
 if ! command -v apt-get >/dev/null 2>&1; then
@@ -68,6 +72,7 @@ install -m 0600 "$SOURCE/providers/organization-policy.json" "$DEST/providers/or
 install -m 0755 "$SOURCE/bin/update-all.sh" "$DEST/bin/update-all.sh"
 install -m 0700 "$SOURCE/bin/sync-providers.sh" "$DEST/bin/sync-providers.sh"
 install -m 0644 "$SOURCE/.env.example" "$DEST/.env.example"
+install -m 0644 "$SOURCE/geodb-stage.env.example" "$DEST/geodb-stage.env.example"
 
 if [[ ! -f "$DEST/config.yaml" ]]; then
   install -m 0644 "$SOURCE/config.yaml" "$DEST/config.yaml"
@@ -88,7 +93,7 @@ install -m 0644 "$SCRIPT_DIR/systemd/maxmind-updater.service" \
   /etc/systemd/system/maxmind-updater.service
 install -m 0644 "$SCRIPT_DIR/systemd/maxmind-updater.timer" \
   /etc/systemd/system/maxmind-updater.timer
-for unit in mmu-provider-sync.service mmu-provider-sync.timer; do
+for unit in mmu-provider-sync.service mmu-provider-sync.timer mmu-geodb-prepare.service mmu-geodb-activate.service; do
   install -m 0644 "$SCRIPT_DIR/systemd/$unit" "/etc/systemd/system/$unit"
 done
 systemctl daemon-reload
