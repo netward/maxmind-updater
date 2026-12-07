@@ -5,7 +5,8 @@ import re
 from maxmind_data import country_source
 
 
-def build_inputs(config: dict, base: Path) -> list[dict]:
+def build_inputs(config: dict, base: Path, *, text_dir: Path | None = None) -> list[dict]:
+    text_dir = text_dir if text_dir is not None else base / "generated/text"
     build = config.get("build", {})
     mode = country_source(config)
     inputs = []
@@ -44,7 +45,7 @@ def build_inputs(config: dict, base: Path) -> list[dict]:
             raise ValueError(f"ASN tag conflicts with country code: {tag}")
         if tag == "private" and build.get("include_private", True):
             raise ValueError("ASN tag conflicts with generated PRIVATE category")
-        text = base / "generated/text" / f"{tag}.txt"
+        text = text_dir / f"{tag}.txt"
         if not text.is_file() or text.stat().st_size == 0:
             raise ValueError(f"Missing generated ASN CIDR file: {text}")
 
@@ -53,6 +54,6 @@ def build_inputs(config: dict, base: Path) -> list[dict]:
     inputs.append({
         "type": "text",
         "action": "add",
-        "args": {"inputDir": str(base / "generated/text")},
+        "args": {"inputDir": str(text_dir)},
     })
     return inputs

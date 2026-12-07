@@ -10,37 +10,37 @@ from geobase_release import publish, ReleaseError
 from build_inputs import build_inputs
 
 BASE = Path("/opt/maxmind-updater")
-CONFIG = yaml.safe_load((BASE / "config.yaml").read_text(encoding="utf-8"))
-TEXT_DIR = BASE / "generated/text"
-DAT_DIR = BASE / "generated/dat"
-BUILD_CONFIG = BASE / "generated/v2fly-geoip-config.json"
-OUTPUT_GEOIP = Path(CONFIG["paths"]["output_geoip_path"])
+BUILDER = Path("/usr/local/bin/geoip")
 
-DAT_DIR.mkdir(parents=True, exist_ok=True)
-OUTPUT_GEOIP.parent.mkdir(parents=True, exist_ok=True)
 
-try:
-    inputs = build_inputs(CONFIG, BASE)
-except ValueError as exc:
-    raise SystemExit(f"GeoIP input validation failed: {exc}") from exc
+def build_geoip(base=BASE, config=None, generated=None, builder=BUILDER):
+    if config is None:
+        config = yaml.safe_load((base / "config.yaml").read_text(encoding="utf-8"))
+    generated = generated if generated is not None else base / "generated"
+    dat_dir = generated / "dat"
+    build_config = generated / "v2fly-geoip-config.json"
+    output = Path(config["paths"]["output_geoip_path"])
+    dat_dir.mkdir(parents=True, exist_ok=True)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    inputs = build_inputs(config, base, text_dir=generated / "text")
+    build_config.write_text(json.dumps({
+        "input": inputs,
+        "output": [{
+            "type": "v2rayGeoIPDat",
+            "action": "output",
+            "args": {"outputDir": str(dat_dir), "outputName": "geoip.dat"},
+        }],
+    }, indent=2), encoding="utf-8")
+    new_geoip = dat_dir / "geoip.dat"
+    new_geoip.unlink(missing_ok=True)
+    subprocess.run([str(builder), "-c", str(build_config)], check=True)
+    if not new_geoip.is_file():
+        raise ValueError("Builder did not produce generated/dat/geoip.dat")
+    return publish(new_geoip, output, config, generated / "report.json")
 
-BUILD_CONFIG.write_text(json.dumps({
-    "input": inputs,
-    "output": [{
-        "type": "v2rayGeoIPDat",
-        "action": "output",
-        "args": {"outputDir": str(DAT_DIR), "outputName": "geoip.dat"},
-    }],
-}, indent=2), encoding="utf-8")
 
-new_geoip = DAT_DIR / "geoip.dat"
-# Prevent a stale output being mistaken for this build's successful result.
-new_geoip.unlink(missing_ok=True)
-subprocess.run(["/usr/local/bin/geoip", "-c", str(BUILD_CONFIG)], check=True)
-if not new_geoip.is_file():
-    raise SystemExit("Builder did not produce generated/dat/geoip.dat")
-
-try:
-    publish(new_geoip, OUTPUT_GEOIP, CONFIG, BASE / "generated/report.json")
-except ReleaseError as exc:
-    raise SystemExit(f"GeoIP publication rejected: {exc}") from exc
+if __name__ == "__main__":
+    try:
+        build_geoip()
+    except (ValueError, ReleaseError) as exc:
+        raise SystemExit(f"GeoIP build/publication rejected: {exc}") from exc

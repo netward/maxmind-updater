@@ -2,6 +2,7 @@
 """Skip deterministic build work only after checking inputs and published output."""
 from __future__ import annotations
 
+from copy import deepcopy
 import hashlib
 import json
 import os
@@ -114,11 +115,14 @@ def output_snapshot(config, kind):
     return hashes
 
 
-def run_cached(base, config, kind, inputs, build):
+def run_cached(base, config, kind, inputs, build, *, state_name=None):
+    state_name = state_name or f"build-cache-{kind}.json"
+    if state_name not in (f"build-cache-{kind}.json", "build-cache-maxmind-baseline.json"):
+        raise ValueError("Invalid cache namespace")
     if not enabled(config):
         # Remove stale metadata before a forced/disabled build. Never let a
         # subsequent enabled run reuse a record from before this publication.
-        state = base / "work" / f"build-cache-{kind}.json"
+        state = base / "work" / state_name
         state.unlink(missing_ok=True)
         print(f"Build cache {kind}: disabled or forced; rebuilding", flush=True)
         build()
@@ -126,7 +130,7 @@ def run_cached(base, config, kind, inputs, build):
     mark = fingerprint(config, kind, inputs)
     work = base / "work"
     work.mkdir(parents=True, mode=0o700, exist_ok=True)
-    state = work / f"build-cache-{kind}.json"
+    state = work / state_name
     try:
         record = read_json(state)
         if (record.get("schema_version") == 1 and record.get("fingerprint") == mark and
@@ -154,6 +158,51 @@ def run_geoip(base, config):
         for name in ("generate_asn_groups.py", "build_geoip_dat.py"):
             subprocess.run([sys.executable, str(base / name)], cwd=base, check=True)
     return run_cached(base, config, "geoip", geoip_inputs(base, config), build)
+
+
+def run_independent_geoip(source_base, config, workspace, *, builder=BUILDER):
+    """Checkout-only independent MaxMind build/cache; caller holds global lock.
+
+    Never selects the active public release or seeds from an arbitrary public
+    DAT. A private workspace owns generation, output and cache metadata.
+    """
+    from generate_asn_groups import generate
+    from build_geoip_dat import build_geoip
+
+    workspace = Path(workspace)
+    source_base = Path(source_base).resolve()
+    public = Path(config["paths"]["output_geoip_path"]).resolve().parent
+    if (not workspace.is_absolute() or workspace.resolve() != workspace or
+            not directory(workspace) or workspace.stat().st_uid != os.geteuid() or
+            workspace.stat().st_mode & 0o077):
+        raise ValueError("Expected private canonical baseline workspace")
+    for forbidden in (source_base, public, Path("/opt/maxmind-updater"),
+                      Path("/var/www"), Path("/usr/share/nginx")):
+        if workspace == forbidden or workspace in forbidden.parents or forbidden in workspace.parents:
+            raise ValueError("Baseline workspace overlaps source or publication")
+    if country_source(config) != "maxmind":
+        raise ValueError("Independent baseline requires MaxMind Country CSV")
+    # Reject redirected work/output paths, including descendants. The workspace
+    # is trusted and exclusively held; no concurrent uncoordinated writers.
+    for path in workspace.rglob("*"):
+        if path.is_symlink() or not (directory(path) or regular(path)):
+            raise ValueError(f"Unsafe baseline workspace entry: {path}")
+    local = deepcopy(config)
+    local["paths"]["output_geoip_path"] = str(workspace / "geobase/geoip.dat")
+    inputs = geoip_inputs(source_base, local)
+    inputs["builder"] = Path(builder)
+    generated = workspace / "generated"
+
+    def build():
+        require_space(local, "before independent GeoIP generation",
+                      [(generated, 0), (workspace / "geobase", 0)])
+        generate(source_base, local, generated)
+        build_geoip(source_base, local, generated, builder)
+
+    rebuilt = run_cached(workspace, local, "geoip", inputs, build,
+                         state_name="build-cache-maxmind-baseline.json")
+    return {"rebuilt": rebuilt,
+            "sha256": output_snapshot(local, "geoip")["geoip.dat"]}
 
 
 if __name__ == "__main__":
