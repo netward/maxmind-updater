@@ -17,7 +17,8 @@ from private_publication import LOCK
 
 def prepare(base, root, config, mode, timeout):
     if mode == "maxmind":
-        rl.assert_idle()
+        if config.get("candidate_build", {}).get("rpki_source") == "routinator_snapshot":
+            rl.assert_idle()
         return sp.prepare(base, root, config, "maxmind")
     if config.get("candidate_build", {}).get("rpki_source") != "routinator_snapshot":
         raise ValueError("Sequential preparation requires rpki_source: routinator_snapshot")
@@ -39,8 +40,8 @@ def prepare(base, root, config, mode, timeout):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base", type=Path, required=True)
-    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--base", type=Path, default=Path("/opt/maxmind-updater"))
+    parser.add_argument("--root", type=Path, default=Path("/root/mmu-private-candidates"))
     parser.add_argument("--mode", choices=("candidate", "auto", "maxmind"), default="auto")
     parser.add_argument("--validation-timeout", type=int, default=1800)
     args = parser.parse_args()
