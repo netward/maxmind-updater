@@ -140,7 +140,7 @@ def copy_release(src, dst, names):
         _atomic_copy(src / name, dst / name)
 
 
-def rehearse(config, parent, digest):
+def rehearse(config, parent, digest, switch=switch_isolated):
     source = root_for(config)
     public = output_snapshot(config, "geoip")
     module = output_snapshot(config, "module")
@@ -172,12 +172,12 @@ def rehearse(config, parent, digest):
         if output_snapshot(local, "geoip") != public or output_snapshot(local, "module") != module:
             raise ValueError("Initial copy differs from live publication")
         start = time.monotonic()
-        backward = switch_isolated(local, digest)
+        backward = switch(local, digest)
         backward["elapsed_seconds"] = round(time.monotonic() - start, 3)
         if output_snapshot(local, "module") != module:
             raise ValueError("Module changed during rollback")
         start = time.monotonic()
-        forward = switch_isolated(local, active)
+        forward = switch(local, active)
         forward["elapsed_seconds"] = round(time.monotonic() - start, 3)
         if output_snapshot(local, "geoip") != public or output_snapshot(local, "module") != module:
             raise ValueError("Round trip differs from original publication")
