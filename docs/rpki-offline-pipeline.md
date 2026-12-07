@@ -172,3 +172,60 @@ the isolated fallback directory for inspection and does not install or
 publish anything to production. All freshness limits still apply.
 The next stage is a full sequential prepare with fresh Routinator
 telemetry and previous-count regression, followed by activation.
+
+## Real offline activation and fallback (2026-12-07, a69a573)
+
+All 265 local tests passed in 14.677 s with no ResourceWarning.
+The real 33 MiB archive passed offline acceptance: candidate activation
+30.905 s, strict missing-evidence rejection with unchanged manifest,
+automatic MaxMind switch in the isolated copy 124.737 s, and original
+channel/archive preservation. Total elapsed 158.75 s; maximum RSS
+273116 KiB; exit 0. No Routinator process remained; available system
+memory 1.5 GiB and swap 110 MiB before and after.
+The candidate DAT was 17041925 bytes. Coverage additions by group:
+Amazon 7168 IPv4 and 1 /48-equivalent IPv6; Google 208 and 16;
+Cloudflare 512 and 12; other configured groups unchanged. No configured
+group lost baseline coverage. Summed route validation results across
+the four BGP source/family combinations: 69050 valid, 76 invalid,
+883 notfound. These are observations, not unique routes. The configured
+reject_invalid mode permits notfound subject to the other evidence gates.
+
+The first candidate activation logged "No baseline pin"; the conservative
+retention gate correctly skipped cleanup. Candidate activation now
+validates and stores the archive's verified baseline as an immutable
+release in a private scratch channel when missing, moves only the
+immutable release into the target store, and pins its digest before
+selecting the candidate. No temporary baseline activation is exposed.
+An existing baseline release is verified before reuse. Failure in this
+commit phase does not trigger auto fallback or retry. A verified baseline
+release/pin may remain even if the subsequent candidate commit fails.
+The acceptance runner checks the new pin and immutable baseline digest.
+Existing private coverage regression checks are unchanged.
+
+The server source changed for this fix, so the old prepared archive
+cannot be activated by the new revision. Preserve it as evidence outside
+the active slot; do not edit its input fingerprint. Use the same private
+snapshot root (preserving the previous RPKI count history), unchanged
+test configuration and still-fresh provider generation for the next run:
+
+```bash
+/usr/bin/python3 server/providers/sync_providers.py \
+    --root "$SNAP_ROOT" --config "$TEST_BASE/config.yaml" --status
+/usr/bin/time -v /usr/bin/python3 -u server/providers/rpki_pipeline.py \
+    --base "$TEST_BASE" --root "$SNAP_ROOT" --mode candidate --validation-timeout 1800
+/usr/bin/python3 server/providers/rpki_snapshot.py inspect \
+    --root "$SNAP_ROOT" --config "$TEST_BASE/config.yaml"
+```
+
+Check previous_counts, bootstrap=false, all five TALs, the transient
+resource counters, confirmed validator shutdown before import/build,
+and the newly prepared candidate metadata. Then repeat the acceptance
+runner with the new archive. First baseline staging adds validation
+and disk writes, so do not assume faster activation; measure both
+activation and fallback again. If provider freshness has expired,
+refresh it through the normal private sync with authorized credentials;
+do not loosen any age or count gates. This run covers the sequential
+RPKI/Prepare path with existing verified BGP/IPinfo evidence, not a
+full network refresh of every provider. RPKI retention remains a
+separate implementation/acceptance stage. Do not merge or enable
+production units before final acceptance.
