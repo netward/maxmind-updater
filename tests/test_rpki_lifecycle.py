@@ -161,6 +161,11 @@ class LifecycleTests(unittest.TestCase):
             rl.report_usage("test.service")
             self.assertIn("unavailable", log.call_args.args[0])
 
+    def test_telemetry_does_not_swallow_interrupt(self):
+        with patch.object(rl, "command", side_effect=InterruptedError("SIGTERM")):
+            with self.assertRaises(InterruptedError):
+                rl.report_usage("test.service")
+
     def test_deferred_signals_restore_mask(self):
         initial = signal.pthread_sigmask(signal.SIG_BLOCK, set())
         with rl.defer_interrupts():
