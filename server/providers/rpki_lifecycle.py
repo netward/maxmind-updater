@@ -32,7 +32,7 @@ HARDENING = (
     "RestrictNamespaces=yes", "RestrictRealtime=yes", "RestrictSUIDSGID=yes",
     "StateDirectory=routinator", "SystemCallArchitectures=native",
     "SystemCallErrorNumber=EPERM", "SystemCallFilter=@system-service",
-    "CapabilityBoundingSet=", "Nice=5", "CPUWeight=50", "IOWeight=50",
+    "CapabilityBoundingSet=", "Nice=0", "CPUWeight=100", "IOWeight=100",
     "MemoryAccounting=yes", "IOAccounting=yes",
 )
 
@@ -79,7 +79,8 @@ def check_config():
                 "http-listen": ["127.0.0.1:8323"], "http-tls-listen": [],
                 "rtr-listen": [], "rtr-tls-listen": [],
                 "strict": True, "stale": "reject", "unsafe-vrps": "reject",
-                "allow-dubious-hosts": False, "exceptions": []}
+                "allow-dubious-hosts": False, "exceptions": [],
+                "disable-rrdp": False, "disable-rsync": False}
     for key, value in expected.items():
         if cfg.get(key) != value:
             raise ValueError(f"Managed Routinator requires {key} as configured on the test host")
@@ -130,32 +131,46 @@ def wait_completed(stage, unit, started, timeout):
     begin = time.monotonic()
     deadline = begin + timeout
     next_log = begin
-    progress(f"Waiting for initial validation; timeout={timeout}s")
+    next_usage = begin + 300
+    last_reason = None
+    polls = 0
+    unavailable = 0
+    progress(f"Waiting for network-backed validation; timeout={timeout}s")
     while time.monotonic() < deadline:
         assert_owned(unit)
         reason = "waiting for a fresh completed cycle"
+        polls += 1
         try:
             raw = rh.fetch_status(stage, startup=True)
         except subprocess.CalledProcessError as exc:
             if not retryable_status(exc):
                 raise ValueError(f"Routinator status request failed: curl={exc.returncode}, "
                                  f"HTTP={exc.stdout or 'unknown'}, {exc.stderr or ''}") from exc
-            reason = "HTTP 503 (initial validation)" if exc.returncode == 22 else f"API not ready (curl={exc.returncode})"
+            unavailable += 1
+            reason = "initial validation in progress (HTTP 503 expected)" if exc.returncode == 22 else f"API not ready (curl={exc.returncode})"
         else:
             if raw.get("lastUpdateStart") and raw.get("lastUpdateDone"):
                 done = rh.stamp(raw["lastUpdateDone"])
-                # Initial publication can immediately start another cycle.
-                # The completed payload is still usable; its generated timestamp
-                # is checked against this session after export.
                 if done >= started:
-                    progress(f"Validation completed; elapsed={int(time.monotonic()-begin)}s")
-                    return
+                    if rs.network_cycle(raw):
+                        progress(f"Validation completed; elapsed={int(time.monotonic()-begin)}s; "
+                                 f"polls={polls}, unavailable={unavailable}")
+                        return
+                    reason = "cached initial validation complete; waiting for network-backed cycle"
         now = time.monotonic()
-        if now >= next_log:
-            progress(f"{reason}; elapsed={int(now-begin)}s, remaining={max(0, int(deadline-now))}s")
-            next_log = now + 30
-        time.sleep(min(2, max(0, deadline - now)))
-    raise ValueError("Timed out waiting for a new completed Routinator validation")
+        if now >= next_log or reason != last_reason:
+            progress(f"{reason}; elapsed={int(now-begin)}s, remaining={max(0, int(deadline-now))}s; "
+                     f"polls={polls}, unavailable={unavailable}")
+            next_log = now + 120
+            last_reason = reason
+        if now >= next_usage:
+            report_usage(unit)
+            next_usage = now + 300
+        interval = 2 if now-begin < 30 else 10
+        time.sleep(min(interval, max(0, deadline - now)))
+    report_usage(unit)
+    raise ValueError(f"Timed out waiting for a network-backed Routinator validation "
+                     f"after {timeout}s; polls={polls}, unavailable={unavailable}; unit={unit}" )
 
 
 @contextmanager
