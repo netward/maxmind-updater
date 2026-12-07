@@ -229,3 +229,74 @@ RPKI/Prepare path with existing verified BGP/IPinfo evidence, not a
 full network refresh of every provider. RPKI retention remains a
 separate implementation/acceptance stage. Do not merge or enable
 production units before final acceptance.
+
+## Full sequential acceptance and startup latency (2026-12-07, b2afd03)
+
+267 local tests passed in 15.514 s. Full strict sequential prepare passed
+in 2030.83 s with 525648 KiB maximum RSS; the separate transient unit
+reported peak memory 1704849408 bytes, peak swap 230748160 bytes,
+CPU 335970841000 ns, reads 3960012800 bytes and writes 2477248512 bytes.
+Readiness took 1464 s, including 47 periodic HTTP 503 log messages.
+The completed validation lasted 1459.516 s. All five TALs and prior
+count checks passed (bootstrap=false): 804186 IPv4 + 239735 IPv6 =
+1043921 VRPs, +4354 vs previous. LACNIC rejected points improved
+from 289 to 20 out of 7247. The immutable baseline pin, unchanged
+candidate activation, strict rejection, isolated auto fallback and
+original-channel preservation passed. Activation 47.342 s, fallback
+124.939 s, total acceptance 175.30 s, max RSS 273356 KiB, exit 0.
+No transient unit remained; system available RAM 1.5 GiB and swap
+117 MiB. Candidate DAT digest unchanged from the previous test;
+7888 IPv4 and 29 /48-equivalent IPv6 additions, zero baseline loss.
+RPKI results: 69076 valid, 76 invalid, 857 notfound (70009 observations).
+These are separate timings, not a simultaneous peak or controlled
+storage benchmark.
+
+### P2.6f.5f.1: readiness and performance
+
+Routinator v0.16.2 starts with a cache-only quick pass, then starts a
+network-backed run immediately (also if the quick pass fails). A new
+validation timestamp alone does NOT prove that repositories were
+contacted. See upstream v0.16.2 src/operation.rs, src/engine.rs,
+src/http/status.rs. Managed capture now requires nonempty RRDP/rsync
+attempt metrics in both coherent status samples. This proves an update
+was attempted, not that every remote repository was reachable; strict
+validation, prior count and rejected-point gates still apply. Existing
+schema-2 snapshots remain inspectable; do not treat older captures
+as proof of a network-backed run without checking their raw status.
+
+The controller logs startup progress on transitions and at most every
+120s during an unchanged state; polls every 2s for the first 30s and
+every 10s thereafter. It records unit counters every 300s, on readiness
+timeout, and after export. At completion it prints the eight slowest
+repository update durations and counts of failures, with hosts only.
+This improves diagnostics, NOT validation wall time by itself.
+Resource weights now use Nice=0, CPUWeight=100, IOWeight=100, to avoid
+unnecessary local deprioritization. No hard memory cap is imposed.
+Weights may have little effect absent contention or a supporting
+scheduler. Retain one validation thread for the first comparison,
+then consider two only after observing memory and repository timings.
+Keep all network timeouts, strictness, TALs and health gates unchanged
+until the actual slow repository evidence is examined. Do not mount
+the cache as tmpfs or discard it.
+
+Inspect the previous captured raw status before starting another run:
+```bash
+generation=$(jq -er .generation "$SNAP_ROOT/rpki-snapshots/current.json")
+status="$SNAP_ROOT/rpki-snapshots/$generation/status.json"
+jq '{lastUpdateDuration,rrdp_count:(.rrdp|length),rsync_count:(.rsync|length),
+     slowest:([(.rrdp|to_entries[]|. + {protocol:"rrdp"}),
+                (.rsync|to_entries[]|. + {protocol:"rsync"})]
+               |map(select(.value.duration|type=="number"))
+               |sort_by(.value.duration)|reverse|.[0:15]
+               |map({protocol,repository:.key,status:.value.status,
+                     duration:.value.duration}))}' "$status"
+```
+
+Preserve the accepted archive outside the active slot before updating
+the checkout, since server source fingerprints changed. Benchmark
+only managed capture first, with the same snapshot root and prior
+counts, rather than rebuilding the DAT for every experiment. Do not
+activate the old archive with the new Python sources. After the tuned
+capture, verify the new snapshot and perform a fresh offline prepare
+and activation/fallback if the provider data remains fresh. RPKI
+retention is still pending; two snapshots used 221 MiB.
