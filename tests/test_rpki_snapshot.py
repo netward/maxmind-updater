@@ -66,7 +66,8 @@ class SnapshotTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "pointer failure"):
                 self.capture()
         self.assertEqual((directory / "current.json").read_bytes(), pointer)
-        self.assertEqual(rs.current(directory, CONFIG)[1], first)
+        with rs.leased_snapshot(self.root, CONFIG) as (_, current, _, _):
+            self.assertEqual(current, first)
 
     def test_corruption_and_expiration_fail_closed(self):
         first = self.capture()
@@ -74,11 +75,24 @@ class SnapshotTests(unittest.TestCase):
         future = rs.rh.stamp(first["expires_at"]) + timedelta(seconds=1)
         with self.assertRaisesRegex(ValueError, "expired"):
             rs.current(directory, CONFIG, now=future)
-        self.assertEqual(rs.current(directory, CONFIG, require_fresh=False, now=future)[1], first)
+        old = rs.current(directory, CONFIG, require_fresh=False, now=future)
+        try:
+            self.assertEqual(old[1], first)
+        finally:
+            old[2].close()
         path = directory / first["generation"] / "vrps.json"
         path.write_bytes(b"corrupt")
         with self.assertRaisesRegex(ValueError, "checksum mismatch"):
             rs.current(directory, CONFIG)
+
+    def test_corrupted_disk_index_rejected(self):
+        first = self.capture()
+        path = rs.store(self.root) / first["generation"] / "vrps.sqlite3"
+        with path.open("ab") as handle:
+            handle.write(b"corrupt")
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            with rs.leased_snapshot(self.root, CONFIG):
+                self.fail("unexpected acceptance")
 
     def test_content_digest_is_semantic(self):
         rows = [{"prefix": "8.8.8.0/24", "asn": "AS15169", "maxLength": 26},
