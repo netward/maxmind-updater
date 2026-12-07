@@ -393,6 +393,8 @@ def refresh(root, config):
             # cleanup failure without misrepresenting an already committed sync.
             try:
                 retention(directory, config, dry_run=False)
+            except InterruptedError:
+                raise
             except (ValueError, KeyError, TypeError, OSError) as exc:
                 print(f"Provider retention failed: {type(exc).__name__}", flush=True)
             return directory / name
