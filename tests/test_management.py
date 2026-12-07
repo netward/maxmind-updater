@@ -172,6 +172,22 @@ class ManagementEntrypointTests(unittest.TestCase):
         self.assertIn("disable --now mmu-private-cycle.timer", commands)
         self.assertIn("stop mmu-private-cycle.service", commands)
 
+    def test_remove_rpki_retention_units_preserves_snapshot_data(self):
+        self.dest.mkdir()
+        evidence = self.base / "private-evidence"
+        evidence.mkdir()
+        (evidence / "current.json").write_text("preserved")
+        for suffix in (".service", ".timer"):
+            (self.units / ("mmu-rpki-retention" + suffix)).write_text("unit")
+        result = self.invoke("server", "remove")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for suffix in (".service", ".timer"):
+            self.assertFalse((self.units / ("mmu-rpki-retention" + suffix)).exists())
+        self.assertEqual((evidence / "current.json").read_text(), "preserved")
+        commands = self.systemctl_log.read_text()
+        self.assertIn("disable --now mmu-rpki-retention.timer", commands)
+        self.assertIn("stop mmu-rpki-retention.service", commands)
+
     def test_purge_removes_full_role_directory(self):
         for role in ('server', 'client'):
             with self.subTest(role=role):
