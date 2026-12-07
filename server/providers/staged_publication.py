@@ -72,7 +72,7 @@ def accepted_health(root):
     return value
 
 
-def check_added_routes(evidence, baseline, candidate, vrps, mode):
+def check_added_routes(evidence, baseline, candidate, vrps, mode, *, allow_unverified=False):
     """Revalidate only additions against the same immutable BGP generation.
 
     The preparation proved the matching IPinfo origin in both BGP sources.
@@ -82,6 +82,8 @@ def check_added_routes(evidence, baseline, candidate, vrps, mode):
     """
     if mode not in ("reject_invalid", "require_valid"):
         raise ValueError("Invalid staged RPKI policy")
+    if type(allow_unverified) is not bool:
+        raise ValueError("Invalid staged BGP verification policy")
     old, new = pp.read_dat(baseline), pp.read_dat(candidate)
     if old.keys() != new.keys():
         raise ValueError("Prepared DAT tags differ")
@@ -92,7 +94,12 @@ def check_added_routes(evidence, baseline, candidate, vrps, mode):
         for source in ("caida-pfx2as", "ripe-ris"):
             name = f"{source}-v{family}"
             with ExitStack() as stack:
-                db, _ = open_evidence(stack, regular(evidence / (name + ".sqlite3")), source, True)
+                # Match build_candidate.run: HTTPS-only BGP evidence is allowed
+                # only by explicit opt-in; the generation hashes remain mandatory.
+                db, _ = open_evidence(stack, regular(evidence / (name + ".sqlite3")),
+                                      source, not allow_unverified)
+                if db.execute("SELECT DISTINCT family FROM evidence").fetchall() != [(family,)]:
+                    raise ValueError(f"Unexpected BGP evidence family: {name}")
                 routes = effective_routes(route_records(db, family, vrps, mode))
                 wanted = ((a, b, True) for a, b in added)
                 for a, b, required, origin in interval_segments(wanted, routes):
@@ -130,8 +137,10 @@ def check_live_health(root, config, accepted, stage, evidence=None, baseline=Non
         fresh = accepted_health(live_root)
         if fresh["vrp_sha256"] != vrps.digest:
             raise ValueError("Live RPKI export provenance mismatch")
+        _, allow_unverified = pp.candidate_settings(config)
         check_added_routes(evidence, baseline, candidate, vrps,
-                           config["candidate_build"]["rpki_mode"])
+                           config["candidate_build"]["rpki_mode"],
+                           allow_unverified=allow_unverified)
         latest = rh.check_status(rh.fetch_status(live_root), options, age, accepted["counts"])
         if not rh.same_completed_validation(latest, fresh):
             raise ValueError("Routinator validation changed during revalidation; retry activation")

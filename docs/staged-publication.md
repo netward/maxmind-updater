@@ -28,7 +28,11 @@ invalidate the previous coherent, fresh completed payload. If Routinator
 completed another cycle, a fresh coherent VRP export is downloaded into
 temporary private storage, using the accepted count history. The exact DAT
 additions are revalidated against longest-prefix BGP evidence from both
-sources in the same generation. Invalid more-specific routes remain masks;
+sources in the same generation. The original candidate_build.allow_unverified_bgp
+setting applies consistently to preparation and revalidation: HTTPS-only BGP
+sources are accepted only with explicit opt-in, while source identities,
+address families and generation database hashes remain mandatory.
+Invalid more-specific routes remain masks;
 the existing RPKI policy is unchanged. Newly approved routes do not expand
 the already prepared DAT. The original RPKI snapshot must still be fresh.
 If any addition fails, candidate mode rejects and auto uses the staged
@@ -56,3 +60,7 @@ Do not expose either channel via Nginx or transfer the combined data until
 source licenses are reviewed. Client compatibility and a separate service
 schedule are subsequent work. The archive is integrity-checked local state,
 not a signed artifact or a proof of legal data provenance.
+
+On hosts with a small tmpfs at /tmp, run the full test suite with TMPDIR
+pointing to a private directory on a filesystem with sufficient free space.
+The real disk guard remains enabled in tests that exercise it.

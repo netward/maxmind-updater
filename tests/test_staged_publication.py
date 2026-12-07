@@ -1,4 +1,4 @@
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import json
@@ -161,7 +161,8 @@ class StagedTests(unittest.TestCase):
                "counts": {}, "tals": {}, "vrp_sha256": "old"}
         new = dict(old, serial=5, vrp_sha256="new")
         (self.root / "vrps.json").write_text("old export")
-        config = {"candidate_build": {"rpki_max_age_hours": 24, "rpki_mode": "require_valid"}}
+        config = {"candidate_build": {"rpki_max_age_hours": 24, "rpki_mode": "require_valid",
+                                      "allow_unverified_bgp": True}}
         vrps = VRPs([], 0, "new")
 
         def refresh(root, age, health):
@@ -177,7 +178,8 @@ class StagedTests(unittest.TestCase):
              patch.object(sp, "check_added_routes") as check:
             sp.check_live_health(self.root, config, old, self.root,
                                  self.root, self.base, self.trial)
-            check.assert_called_once_with(self.root, self.base, self.trial, vrps, "require_valid")
+            check.assert_called_once_with(self.root, self.base, self.trial, vrps, "require_valid",
+                                          allow_unverified=True)
         self.assertEqual((self.root / "vrps.json").read_text(), "old export")
         self.assertFalse(list(self.root.glob(".live-rpki-*")))
 
@@ -199,12 +201,12 @@ class StagedTests(unittest.TestCase):
                 sp.check_live_health(self.root, config, old, self.root,
                                      self.root, self.base, self.trial)
 
-    def test_live_rpki_revalidates_both_bgp_sources_and_masks_invalid_specifics(self):
+    def make_bgp_evidence(self, verified):
         for source in ("caida-pfx2as", "ripe-ris"):
             path = self.root / (source + "-v4.sqlite3")
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 db.execute("CREATE TABLE dataset (source, input_sha256, checksum_matched)")
-                db.execute("INSERT INTO dataset VALUES (?, ?, 1)", (source, "hash"))
+                db.execute("INSERT INTO dataset VALUES (?, ?, ?)", (source, "hash", int(verified)))
                 db.execute("CREATE TABLE evidence (family, ip_start, ip_end, prefix_length, origin_groups)")
                 prefixes = ["8.8.9.0/24"]
                 if source == "ripe-ris":
@@ -214,6 +216,8 @@ class StagedTests(unittest.TestCase):
                     db.execute("INSERT INTO evidence VALUES (4, ?, ?, ?, ?)",
                                (net.network_address.packed, net.broadcast_address.packed,
                                 net.prefixlen, "[[15169]]"))
+    def test_live_rpki_revalidates_both_bgp_sources_and_masks_invalid_specifics(self):
+        self.make_bgp_evidence(True)
         valid = VRPs([{"prefix": "8.8.9.0/24", "asn": 15169, "maxLength": 25}], 0, "valid")
         restricted = VRPs([{"prefix": "8.8.9.0/24", "asn": 15169, "maxLength": 24}], 0, "restricted")
         absent = VRPs([], 0, "absent")
@@ -224,6 +228,28 @@ class StagedTests(unittest.TestCase):
         sp.check_added_routes(self.root, self.base, self.trial, absent, "reject_invalid")
         with self.assertRaisesRegex(ValueError, "caida-pfx2as-v4"):
             sp.check_added_routes(self.root, self.base, self.trial, absent, "require_valid")
+
+    def test_https_only_bgp_requires_explicit_opt_in_and_still_enforces_rpki(self):
+        self.make_bgp_evidence(False)
+        valid = VRPs([{"prefix": "8.8.9.0/24", "asn": 15169, "maxLength": 25}], 0, "valid")
+        invalid = VRPs([{"prefix": "8.8.9.0/24", "asn": 12345, "maxLength": 25}], 0, "invalid")
+        with self.assertRaisesRegex(ValueError, "Unexpected evidence metadata for caida-pfx2as"):
+            sp.check_added_routes(self.root, self.base, self.trial, valid, "require_valid")
+        with self.assertRaisesRegex(ValueError, "Invalid staged BGP verification policy"):
+            sp.check_added_routes(self.root, self.base, self.trial, valid, "require_valid",
+                                  allow_unverified="true")
+        sp.check_added_routes(self.root, self.base, self.trial, valid, "require_valid",
+                              allow_unverified=True)
+        for mode in ("reject_invalid", "require_valid"):
+            with self.assertRaisesRegex(ValueError, "Prepared addition no longer passes RPKI"):
+                sp.check_added_routes(self.root, self.base, self.trial, invalid, mode,
+                                      allow_unverified=True)
+        # Opt-in does not permit a different source identity.
+        with closing(sqlite3.connect(self.root / "ripe-ris-v4.sqlite3")) as db, db:
+            db.execute("UPDATE dataset SET source = 'other'")
+        with self.assertRaisesRegex(ValueError, "Unexpected evidence metadata for ripe-ris"):
+            sp.check_added_routes(self.root, self.base, self.trial, valid, "require_valid",
+                                  allow_unverified=True)
 
     def test_generation_changed_and_health_failure_reject_candidate(self):
         meta = self.candidate_archive()
