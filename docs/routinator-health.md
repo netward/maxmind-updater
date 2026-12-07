@@ -23,9 +23,16 @@ ripe) with nonzero VRPs and valid publication points, and no more than
 the configured rejected-publication-point percentage per TAL. A serial
 of zero is legitimate after initial validation. Nonzero rejected points
 or invalid ROAs are not by themselves a whole-validator failure.
-Compare the normalized status twice and match export generation time
-and exact IPv4/IPv6 row counts. A concurrent validation can cause a
-temporary rejection; retry after completion.
+Compare the completed validation identity twice and match export generation
+ time and exact IPv4/IPv6 row counts. When lastUpdateStart is newer than
+lastUpdateDone, the validator is updating; use the previous completed
+cycle and its reported duration (with one second allowance for rounding).
+Require that cycle to remain fresh and all health gates to pass. The
+start of a new cycle alone is not a rejection. A new completed validation,
+serial or counter change during download still rejects. Missing/invalid
+lastUpdateDuration in updating state fails closed. validation_start is a
+conservative lower bound during an update; current_update_start is the
+actual latest start. validation_state is completed or updating.
 
 The first accepted refresh bootstraps private rpki-health.json (0600).
 Subsequent checks reject drops above the configured percentage relative

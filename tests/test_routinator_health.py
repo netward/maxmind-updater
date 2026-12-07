@@ -74,6 +74,54 @@ class HealthTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.check(raw)
 
+    def test_running_cycle_uses_previous_completed_validation(self):
+        raw = status()
+        raw["lastUpdateStart"] = (NOW - timedelta(minutes=2)).isoformat()
+        raw["lastUpdateDuration"] = (DONE - START).total_seconds()
+        completed = self.check()
+        running = self.check(raw)
+        self.assertEqual(running["validation_state"], "updating")
+        self.assertEqual(running["validation_done"], DONE.isoformat())
+        self.assertEqual(running["current_update_start"], raw["lastUpdateStart"])
+        self.assertTrue(rh.same_completed_validation(completed, running))
+        vrps = Mock(generated=int(START.timestamp()), row_counts={4: 804051, 6: 239734})
+        rh.check_export(completed, running, vrps)
+        rh.check_export(running, running, vrps)
+        vrps.generated = int((START - timedelta(seconds=2)).timestamp())
+        with self.assertRaisesRegex(ValueError, "timestamp"):
+            rh.check_export(running, running, vrps)
+
+    def test_running_cycle_does_not_bypass_freshness_or_health(self):
+        raw = status()
+        raw["lastUpdateStart"] = (NOW - timedelta(minutes=1)).isoformat()
+        raw["lastUpdateDuration"] = 540
+        raw["lastUpdateDone"] = (NOW - timedelta(hours=25)).isoformat()
+        with self.assertRaisesRegex(ValueError, "stale"):
+            self.check(raw)
+        raw["lastUpdateDone"] = DONE.isoformat()
+        for bad in (None, True, -1, float("inf"), 90000):
+            raw["lastUpdateDuration"] = bad
+            with self.assertRaisesRegex(ValueError, "duration"):
+                self.check(raw)
+        raw["lastUpdateDuration"] = 540
+        raw["lastUpdateStart"] = (NOW + timedelta(seconds=1)).isoformat()
+        with self.assertRaisesRegex(ValueError, "future"):
+            self.check(raw)
+        raw["lastUpdateStart"] = (NOW - timedelta(minutes=1)).isoformat()
+        del raw["tals"]["arin"]
+        with self.assertRaisesRegex(ValueError, "Missing"):
+            self.check(raw)
+
+    def test_new_completion_during_download_rejected_even_same_serial(self):
+        before = self.check()
+        raw = status()
+        raw["lastUpdateStart"] = (DONE + timedelta(minutes=1)).isoformat()
+        raw["lastUpdateDone"] = (NOW - timedelta(seconds=1)).isoformat()
+        after = self.check(raw)
+        self.assertEqual(before["serial"], after["serial"])
+        with self.assertRaisesRegex(ValueError, "changed"):
+            rh.check_export(before, after, Mock())
+
     def test_regression_per_family_and_tal(self):
         previous = self.check()["counts"]
         raw = status()

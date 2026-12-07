@@ -133,6 +133,24 @@ class StagedTests(unittest.TestCase):
                 sp.activate(self.root, self.root, CONFIG, "auto")
             publish.assert_called_once()
 
+    def test_running_cycle_does_not_invalidate_prepared_health(self):
+        accepted = {"version": "routinator/0.16.2", "serial": 4,
+                    "validation_start": "previous-start",
+                    "validation_done": "previous-done", "counts": {}, "tals": {},
+                    "vrp_sha256": "test"}
+        live = dict(accepted, validation_start="estimated-start",
+                    validation_state="updating")
+        (self.root / "vrps.json").write_text("test")
+        config = {"candidate_build": {"rpki_max_age_hours": 24}}
+        with patch.object(sp, "accepted_health", return_value=accepted), \
+             patch.object(sp.pp, "sha256", return_value="test"), \
+             patch.object(sp.rh, "fetch_status"), \
+             patch.object(sp.rh, "check_status", return_value=live):
+            sp.check_live_health(self.root, config, accepted, self.root)
+            live["validation_done"] = "new-done"
+            with self.assertRaisesRegex(ValueError, "completed validation changed"):
+                sp.check_live_health(self.root, config, accepted, self.root)
+
     def test_generation_changed_and_health_failure_reject_candidate(self):
         meta = self.candidate_archive()
         with patch.object(sp, "require_candidate"), \

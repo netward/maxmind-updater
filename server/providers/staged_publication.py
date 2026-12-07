@@ -75,9 +75,8 @@ def check_live_health(root, config, accepted, stage):
         raise ValueError("RPKI export changed or damaged")
     age = config["candidate_build"].get("rpki_max_age_hours", 24)
     live = rh.check_status(rh.fetch_status(stage), rh.settings(config), age, accepted["counts"])
-    for field in ("version", "serial", "validation_start", "validation_done", "counts", "tals"):
-        if live[field] != accepted[field]:
-            raise ValueError("Routinator validation changed; prepare again")
+    if not rh.same_completed_validation(live, accepted):
+        raise ValueError("Routinator completed validation changed; prepare again")
 
 
 def record(path, limit):

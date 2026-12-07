@@ -24,9 +24,10 @@ configuration, organization policy and Python source files. It accepts a
 slot for at most 24 hours. Candidate activation requires the same active
 provider generation, full database hash checks, freshness and the same
 accepted VRP state/export and live completed Routinator validation. A
-normal validator refresh or provider sync can therefore require a new
+new completed validation or provider sync can therefore require a new
 prepare, even if effective routes are unchanged. This is deliberately
-strict for the initial experiment.
+strict for the initial experiment. An in-progress validation alone does
+not invalidate the previous coherent, fresh completed payload.
 
 Modes apply separately to prepare and activate. MaxMind requires no extra
 provider; candidate is strict; auto falls back on known candidate preparation
