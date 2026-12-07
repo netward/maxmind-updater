@@ -10,7 +10,7 @@ import shutil
 import stat
 import time
 
-from geobase_release import _atomic_write, _json_bytes
+from geobase_release import _atomic_write, _json_bytes, sha256
 
 LOCK = Path("/run/lock/maxmind-updater.lock")
 DEFAULT_CONFIG = Path("/opt/maxmind-updater/config.yaml")
@@ -106,7 +106,45 @@ def fingerprint(st):
     return {"mtime_ns": st.st_mtime_ns, "inode": st.st_ino, "device": st.st_dev}
 
 
-def plan_store(root, spec, old, keep, grace, now):
+def protected_baseline(root):
+    """Validate the independent pin and both immutable copies before pruning.
+
+    Explicit internal opt-in only. Caller must hold the global updater lock
+    and establish MaxMind provenance when creating the pin.
+    """
+    for name in (".publication-preparing", ".publication-txn", ".publication-done"):
+        if present(root / name):
+            raise ValueError("Unresolved publication journal: " + name)
+    store = root.parent / "baseline-store"
+    for path in (store, store / "releases"):
+        if (not directory(path) or path.resolve() != path or
+                path.stat().st_mode & 0o077 or path.stat().st_uid != os.geteuid()):
+            raise ValueError(f"Unsafe baseline store: {path}")
+    pin = read_json(store / "baseline-pin.json")
+    required = {"geoip.dat", "geoip.dat.sha256", "manifest.json", "report.json"}
+    digest = pin.get("sha256")
+    hashes = pin.get("files")
+    if (set(pin) != {"schema_version", "sha256", "files"} or
+            type(pin["schema_version"]) is not int or pin["schema_version"] != 1 or
+            not isinstance(digest, str) or not DIGEST.fullmatch(digest) or
+            not isinstance(hashes, dict) or set(hashes) != required or
+            any(not isinstance(v, str) or not DIGEST.fullmatch(v) for v in hashes.values()) or
+            hashes["geoip.dat"] != digest):
+        raise ValueError("Invalid baseline pin")
+    for parent in (store / "releases", root / "releases"):
+        if not directory(parent):
+            raise ValueError(f"Unsafe baseline release parent: {parent}")
+        release = parent / digest
+        if not present(release) or not directory(release) or {p.name for p in release.iterdir()} != required:
+            raise ValueError(f"Missing or incomplete baseline release: {release}")
+        for name, expected in hashes.items():
+            path = release / name
+            if not regular(path) or sha256(path) != expected:
+                raise ValueError(f"Baseline integrity mismatch: {path}")
+    return digest
+
+
+def plan_store(root, spec, old, keep, grace, now, protected_geoip=frozenset()):
     store, latest, filename, key, extra = spec
     releases, current = root / store, root / latest
     if not present(releases) and not present(current):
@@ -137,6 +175,10 @@ def plan_store(root, spec, old, keep, grace, now):
 
     newest = sorted(entries, key=lambda digest: (entries[digest][1].st_mtime_ns, digest), reverse=True)
     protected = set(newest[:keep]) | {active["sha256"]}
+    if store == "releases":
+        if not protected_geoip <= entries.keys():
+            raise ValueError("Protected baseline missing from releases")
+        protected.update(protected_geoip)
     print(f"Retention {store}: {len(entries)} release(s), {len(protected)} protected")
     records, deletions = {}, []
     for digest, (entry, st, _) in entries.items():
@@ -157,7 +199,9 @@ def plan_store(root, spec, old, keep, grace, now):
     return records, deletions
 
 
-def run(config, dry_run=False, now_ns=None):
+def run(config, dry_run=False, now_ns=None, *, protect_baseline=False):
+    if type(protect_baseline) is not bool:
+        raise ValueError("protect_baseline must be a boolean")
     enabled, keep, hours = options(config)
     if not enabled:
         print("Release retention disabled")
@@ -168,6 +212,7 @@ def run(config, dry_run=False, now_ns=None):
     root = output.parent
     if not directory(root):
         raise ValueError(f"Unsafe publication directory: {root}")
+    protected = {protected_baseline(root)} if protect_baseline else set()
     state_path = root / STATE_NAME
     old = read_state(state_path)
     now = time.time_ns() if now_ns is None else now_ns
@@ -175,7 +220,7 @@ def run(config, dry_run=False, now_ns=None):
     records, deletions = {}, []
     # Validate both stores before removing anything.
     for spec in STORES:
-        found, planned = plan_store(root, spec, old, keep, grace, now)
+        found, planned = plan_store(root, spec, old, keep, grace, now, protected)
         records.update(found)
         deletions.extend(planned)
     for entry, stamp in deletions:
