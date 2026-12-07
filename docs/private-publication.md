@@ -18,8 +18,12 @@ Modes:
 
 Both use the existing immutable release publisher and manifest protocol.
 The selected channel is ROOT/publication, with latest.json, releases/HASH,
-geoip.dat, geoip.dat.sha256 and version.json. Existing publisher checks still
-apply (including the CIDR-count drop gate when switching back).
+geoip.dat, geoip.dat.sha256 and version.json. Existing structural publisher checks still apply. In this private channel,
+the CIDR-count drop gate is replaced by a per-group, per-family exact
+address-count regression guard using max_group_drop_percent. This avoids
+false rejection caused by prefix aggregation. The exact candidate versus
+same-snapshot baseline coverage proof remains unchanged. Production
+publication retains its existing CIDR-count guard.
 MaxMind fallback rebuilds from the current local snapshot, not an arbitrary
 historical release. In case of unchanged data the same immutable release is
 reactivated. Prevalidation failures leave the active manifest unchanged.

@@ -141,6 +141,28 @@ def verify_candidate(bundle, base, config, builder, vrp_path, generation, now=No
     return new_path
 
 
+def validate_previous_coverage(previous, dat, config):
+    """Compare address counts, not serialized CIDR fragmentation.
+
+    This is a regression guard across snapshots, distinct from the exact
+    candidate-vs-current-baseline proof. A baseline switch may remove
+    previously approved additions. Apply the configured drop limit per family.
+    """
+    from decimal import Decimal
+    limit = Decimal(str(config.get("build", {}).get("max_group_drop_percent", 85)))
+    if not limit.is_finite() or not 0 <= limit <= 100:
+        raise ValueError("Invalid max_group_drop_percent")
+    old, new = read_dat(previous), read_dat(dat)
+    for tag in config["groups"]:
+        if tag not in old or tag not in new:
+            raise ValueError(f"Missing group in coverage regression check: {tag}")
+        for family in (4, 6):
+            before, after = count(old[tag][family]), count(new[tag][family])
+            if before and (before - after) * 100 > before * limit:
+                raise ValueError(f"ASN group {tag} IPv{family} address coverage shrank "
+                                 f"from {before} to {after} (limit: {limit}% drop)")
+
+
 def select_and_publish(dat, config, channel, stage):
     """Use the existing release protocol in a restricted directory only."""
     # Do not accept an arbitrary output path from YAML or CLI.
@@ -179,6 +201,11 @@ def select_and_publish(dat, config, channel, stage):
         if sha256(output) == digest:
             print("Private publication unchanged; keeping active release", flush=True)
             return json.loads((root / "latest.json").read_text())
+        validate_previous_coverage(output, dat, config)
+    # The private channel has its own address-coverage gate above.
+    # Do not let the generic serialized CIDR-count gate reject an equivalent
+    # or expanded set. All other publisher validation remains in effect.
+    local["build"]["max_group_drop_percent"] = 100
     manifest = publish(dat, output, local, report)
     output_snapshot(local, "geoip")
     return manifest

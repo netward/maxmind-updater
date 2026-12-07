@@ -50,6 +50,34 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual(len(list((channel / "releases").iterdir())), 2)
             self.assertEqual(channel.stat().st_mode & 0o777, 0o700)
 
+    def test_fragmentation_regression_does_not_reject_same_or_expanded_coverage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            channel = root / "publication"
+            # Eight /27 blocks collapse to one /24, an 87.5% CIDR-count drop.
+            baseline = dat(root / "fragmented.dat",
+                           [f"8.8.8.{i}/27" for i in range(0, 256, 32)])
+            expanded = dat(root / "expanded.dat", ["8.8.8.0/23"])
+            first = pp.select_and_publish(baseline, CONFIG, channel, root)
+            # Use a stricter threshold to distinguish fragmentation from
+            # address loss, then restore using the normal configured limit.
+            second = pp.select_and_publish(expanded, CONFIG, channel, root)
+            self.assertNotEqual(first["sha256"], second["sha256"])
+            self.assertEqual(second["groups"]["google"], 1)
+            self.assertEqual(pp.select_and_publish(baseline, CONFIG, channel, root), first)
+
+    def test_address_loss_gate_preserves_active(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            channel = root / "publication"
+            baseline = dat(root / "base.dat", ["8.8.8.0/24"])
+            smaller = dat(root / "small.dat", ["8.8.8.0/32"])
+            first = pp.select_and_publish(baseline, CONFIG, channel, root)
+            with self.assertRaisesRegex(ValueError, "address coverage shrank"):
+                pp.select_and_publish(smaller, CONFIG, channel, root)
+            self.assertEqual(json.loads((channel / "latest.json").read_text()), first)
+            self.assertEqual((channel / "geoip.dat").read_bytes(), baseline.read_bytes())
+
     def test_invalid_candidate_does_not_change_active_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
