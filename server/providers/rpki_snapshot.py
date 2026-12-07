@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""Private atomic RPKI snapshots; capture from an already running local RP.
+
+This stage does not manage Routinator's lifecycle or publish any GeoIP data.
+"""
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import stat
+import subprocess
+import tempfile
+import uuid
+
+import yaml
+import routinator_health as rh
+from rpki_guard import load_vrps
+from private_publication import private_root, LOCK
+from sync_providers import regular, read_json, write_json, fsync_dir
+from import_evidence import checksum
+from fetch_providers import private_dir, ProviderError
+
+GEN = re.compile(r"generation-[0-9a-f]{32}")
+FILES = {"vrps.json": 256 * 1024**2, "status-before.json": 16 * 1024**2,
+         "status.json": 16 * 1024**2, "health.json": 128 * 1024}
+ERRORS = (ValueError, KeyError, TypeError, OSError, ProviderError, subprocess.SubprocessError)
+
+
+def policy(config):
+    options = rh.settings(config)
+    age = config.get("candidate_build", {}).get("rpki_max_age_hours", 24)
+    if not options["enabled"] or type(age) is not int or not 1 <= age <= 48:
+        raise ValueError("Snapshots require enabled RPKI health and a valid age limit")
+    return options, age
+
+
+def store(root):
+    return private_dir(private_root(root) / "rpki-snapshots")
+
+
+@contextmanager
+def lock(directory, shared=False):
+    fd = os.open(directory / ".snapshot.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+") as handle:
+        fcntl.flock(handle, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+        yield
+
+
+def record(path, limit):
+    path = regular(path)
+    st = path.lstat()
+    if st.st_uid != os.geteuid() or st.st_mode & 0o077 or not 0 < st.st_size <= limit:
+        raise ValueError(f"Unsafe snapshot payload: {path.name}")
+    return {"size": st.st_size, "sha256": checksum(path)}
+
+
+def content_digest(vrps):
+    """Hash effective VRP authorization tuples, ignoring order, duplicates,
+    export timestamps and dominated maxLength entries for the same prefix/ASN."""
+    h = hashlib.sha256(b"mmu-effective-vrp-v1\n")
+    for family in (4, 6):
+        for length, table in sorted(vrps.tables[family].items()):
+            for start in sorted(table):
+                for asn, maximum in sorted(table[start].items()):
+                    h.update(f"{family}:{length}:{start}:{asn}:{maximum}\n".encode("ascii"))
+    return h.hexdigest()
+
+
+def read_status(path):
+    record(path, 16 * 1024**2)
+    return rh.obj(json.loads(path.read_text(encoding="utf-8")))
+
+
+def download_vrps(path):
+    subprocess.run(["curl", "--disable", "--noproxy", "*", "--proto", "=http",
+                    "--fail", "--silent", "--show-error", "--connect-timeout", "5",
+                    "--max-time", "120", "--max-filesize", str(FILES["vrps.json"]),
+                    "--output", str(path), "http://127.0.0.1:8323/json"],
+                   check=True, timeout=130, env={"PATH": os.defpath})
+    path.chmod(0o600)
+
+
+def current(directory, config, *, require_fresh=True, now=None):
+    """Caller holds a shared/exclusive snapshot lock. Verify all stored bytes."""
+    now = now or datetime.now(timezone.utc)
+    options, age = policy(config)
+    pointer = directory / "current.json"
+    if not pointer.exists() and not pointer.is_symlink():
+        return None
+    record(pointer, 128 * 1024)
+    ptr = read_json(pointer)
+    name = ptr["generation"]
+    if ptr.get("schema_version") != 1 or not isinstance(name, str) or not GEN.fullmatch(name):
+        raise ValueError("Invalid RPKI snapshot pointer")
+    path = directory / name
+    if path.is_symlink() or not path.is_dir():
+        raise ValueError("Missing or unsafe RPKI generation")
+    private_dir(path)
+    manifest_path = path / "manifest.json"
+    if record(manifest_path, 128 * 1024)["sha256"] != ptr["manifest_sha256"]:
+        raise ValueError("RPKI snapshot manifest checksum mismatch")
+    meta = read_json(manifest_path)
+    if (meta.get("schema_version") != 1 or meta.get("generation") != name
+            or meta.get("source") != "routinator_http" or set(meta["files"]) != set(FILES)
+            or set(p.name for p in path.iterdir()) != set(FILES) | {"manifest.json"}):
+        raise ValueError("Invalid RPKI generation layout")
+    for filename, limit in FILES.items():
+        if record(path / filename, limit) != meta["files"][filename]:
+            raise ValueError(f"RPKI snapshot payload checksum mismatch: {filename}")
+    captured = rh.stamp(meta["captured_at"])
+    if captured > now:
+        raise ValueError("RPKI snapshot captured in future")
+    stored_options = rh.settings({"rpki_health": meta["health_policy"]})
+    stored_age = meta["max_age_hours"]
+    if not stored_options["enabled"] or type(stored_age) is not int or not 1 <= stored_age <= 48:
+        raise ValueError("Invalid recorded RPKI policy")
+    previous = meta["previous_counts"]
+    before_raw = read_status(path / "status-before.json")
+    after_raw = read_status(path / "status.json")
+    # Replay the original health gate at the actual observation times.
+    before_at, after_at = rh.stamp(meta["observed_before"]), rh.stamp(meta["observed_after"])
+    if not before_at <= after_at <= captured:
+        raise ValueError("Invalid snapshot observation times")
+    before = rh.check_status(before_raw, stored_options, stored_age, previous, before_at)
+    after = rh.check_status(after_raw, stored_options, stored_age, previous, after_at)
+    vrps = load_vrps(path / "vrps.json", stored_age, captured)
+    rh.check_export(before, after, vrps)
+    health = read_json(path / "health.json")
+    if health != dict(after, schema_version=1, vrp_sha256=vrps.digest):
+        raise ValueError("RPKI snapshot health provenance mismatch")
+    if meta["vrp_sha256"] != vrps.digest or meta["vrp_content_sha256"] != content_digest(vrps):
+        raise ValueError("RPKI snapshot VRP digest mismatch")
+    start = rh.stamp(after["validation_start"])
+    expires = start + timedelta(hours=stored_age)
+    if rh.stamp(meta["expires_at"]) != expires:
+        raise ValueError("Invalid RPKI snapshot expiry")
+    if captured > expires:
+        raise ValueError("RPKI snapshot expired before capture")
+    if require_fresh:
+        if now > min(expires, start + timedelta(hours=age)):
+            raise ValueError("RPKI snapshot expired")
+        # A stricter current configuration must not be bypassed by saved metadata.
+        rh.check_status(before_raw, options, age, previous, before_at)
+        rh.check_status(after_raw, options, age, previous, after_at)
+    return path, meta, vrps, health
+
+
+@contextmanager
+def leased_snapshot(root, config):
+    directory = store(root)
+    with lock(directory, shared=True):
+        result = current(directory, config)
+        if result is None:
+            raise ValueError("No accepted RPKI snapshot")
+        yield result
+
+
+def capture(root, config):
+    """Stage both status samples and VRPs, then atomically commit a pointer."""
+    options, age = policy(config)
+    directory = store(root)
+    with lock(directory):
+        old = current(directory, config, require_fresh=False)
+        previous = old[3]["counts"] if old else rh.previous_counts(Path(root))
+        previous_done = rh.stamp(old[3]["validation_done"]) if old else None
+        # Do not keep the previous full VRP index resident during the next capture.
+        del old
+        with tempfile.TemporaryDirectory(prefix=".capture-", dir=directory) as tmp:
+            stage = Path(tmp)
+            before_raw = rh.fetch_status(stage)
+            observed_before = datetime.now(timezone.utc)
+            before = rh.check_status(before_raw, options, age, previous, observed_before)
+            (stage / "status.json").unlink(missing_ok=True)
+            write_json(stage / "status-before.json", before_raw)
+            download_vrps(stage / "vrps.json")
+            vrps = load_vrps(stage / "vrps.json", age)
+            after_raw = rh.fetch_status(stage)
+            observed_after = datetime.now(timezone.utc)
+            after = rh.check_status(after_raw, options, age, previous, observed_after)
+            rh.check_export(before, after, vrps)
+            if previous_done is not None and rh.stamp(after["validation_done"]) < previous_done:
+                raise ValueError("RPKI completed validation moved backwards")
+            (stage / "status.json").unlink(missing_ok=True)
+            write_json(stage / "status.json", after_raw)
+            write_json(stage / "health.json", dict(after, schema_version=1, vrp_sha256=vrps.digest))
+            with (stage / "vrps.json").open("rb") as handle:
+                os.fsync(handle.fileno())
+            name = "generation-" + uuid.uuid4().hex
+            captured = datetime.now(timezone.utc)
+            expires = rh.stamp(after["validation_start"]) + timedelta(hours=age)
+            if captured > expires:
+                raise ValueError("RPKI snapshot expired during capture")
+            meta = {"schema_version": 1, "source": "routinator_http", "generation": name,
+                    "captured_at": captured.isoformat(), "expires_at": expires.isoformat(),
+                    "observed_before": observed_before.isoformat(), "observed_after": observed_after.isoformat(),
+                    "health_policy": options, "max_age_hours": age, "previous_counts": previous,
+                    "vrp_sha256": vrps.digest, "vrp_content_sha256": content_digest(vrps),
+                    "files": {n: record(stage / n, limit) for n, limit in FILES.items()}}
+            write_json(stage / "manifest.json", meta)
+            fsync_dir(stage)
+            target = directory / name
+            os.rename(stage, target)
+            fsync_dir(directory)
+            # If a pointer write fails, the old pointer is untouched. A complete
+            # unreferenced generation may remain for future retention.
+            with tempfile.TemporaryDirectory(prefix=".pointer-", dir=directory) as p:
+                ptr = Path(p) / "current.json"
+                write_json(ptr, {"schema_version": 1, "generation": name,
+                                 "manifest_sha256": checksum(target / "manifest.json")})
+                os.replace(ptr, directory / "current.json")
+                fsync_dir(directory)
+            return meta
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("capture", "inspect"))
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--config", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        config = yaml.safe_load(args.config.read_text())
+        if args.action == "capture":
+            with LOCK.open("a") as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                print(json.dumps(capture(args.root, config), indent=2))
+        else:
+            with leased_snapshot(args.root, config) as (_, meta, _, health):
+                print(json.dumps({"manifest": meta, "health": health}, indent=2))
+    except ERRORS as exc:
+        raise SystemExit(f"RPKI snapshot rejected: {exc}") from exc
+
+
+if __name__ == "__main__":
+    main()

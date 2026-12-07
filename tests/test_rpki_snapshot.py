@@ -1,0 +1,100 @@
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import json
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server/providers"))
+import rpki_snapshot as rs
+from rpki_guard import VRPs
+from test_routinator_health import status
+
+CONFIG = {"rpki_health": {"enabled": True}, "candidate_build": {"rpki_max_age_hours": 24}}
+
+
+class SnapshotTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        now = datetime.now(timezone.utc)
+        self.raw = status()
+        self.raw.update(now=now.isoformat(),
+                        lastUpdateStart=(now - timedelta(minutes=2)).isoformat(),
+                        lastUpdateDone=(now - timedelta(minutes=1)).isoformat())
+        self.rows = [{"prefix": f"10.{i // 256}.{i % 256}.0/24", "asn": 15169, "maxLength": 24}
+                     for i in range(9999)]
+        self.rows.append({"prefix": "2001:db8::/32", "asn": 15169, "maxLength": 48})
+        self.raw["payload"]["routeOriginsIPv4"]["final"] = 9999
+        self.raw["payload"]["routeOriginsIPv6"]["final"] = 1
+
+    def download(self, path):
+        path.write_text(json.dumps({"metadata": {"generated": int(
+            rs.rh.stamp(self.raw["lastUpdateStart"]).timestamp())}, "roas": self.rows}))
+        path.chmod(0o600)
+
+    def capture(self):
+        with patch.object(rs.rh, "fetch_status", return_value=self.raw), \
+             patch.object(rs, "download_vrps", side_effect=self.download):
+            return rs.capture(self.root, CONFIG)
+
+    def test_capture_and_offline_read(self):
+        first = self.capture()
+        with patch.object(rs.rh, "fetch_status", side_effect=AssertionError("network used")):
+            with rs.leased_snapshot(self.root, CONFIG) as (path, meta, vrps, health):
+                self.assertEqual(first, meta)
+                self.assertEqual(vrps.row_counts, {4: 9999, 6: 1})
+                self.assertEqual(health["vrp_sha256"], meta["vrp_sha256"])
+                self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+        second = self.capture()
+        self.assertNotEqual(first["generation"], second["generation"])
+        self.assertEqual(first["vrp_content_sha256"], second["vrp_content_sha256"])
+        self.assertEqual(second["previous_counts"]["ipv4"], 9999)
+
+    def test_rejected_health_and_pointer_failure_keep_current(self):
+        first = self.capture()
+        directory = rs.store(self.root)
+        pointer = (directory / "current.json").read_bytes()
+        self.raw["tals"]["arin"]["vrpsFinal"] = 1
+        with self.assertRaisesRegex(ValueError, "regression"):
+            self.capture()
+        self.assertEqual((directory / "current.json").read_bytes(), pointer)
+        self.raw["tals"]["arin"]["vrpsFinal"] = status()["tals"]["arin"]["vrpsFinal"]
+        with patch.object(rs.os, "replace", side_effect=OSError("pointer failure")):
+            with self.assertRaisesRegex(OSError, "pointer failure"):
+                self.capture()
+        self.assertEqual((directory / "current.json").read_bytes(), pointer)
+        self.assertEqual(rs.current(directory, CONFIG)[1], first)
+
+    def test_corruption_and_expiration_fail_closed(self):
+        first = self.capture()
+        directory = rs.store(self.root)
+        future = rs.rh.stamp(first["expires_at"]) + timedelta(seconds=1)
+        with self.assertRaisesRegex(ValueError, "expired"):
+            rs.current(directory, CONFIG, now=future)
+        self.assertEqual(rs.current(directory, CONFIG, require_fresh=False, now=future)[1], first)
+        path = directory / first["generation"] / "vrps.json"
+        path.write_bytes(b"corrupt")
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            rs.current(directory, CONFIG)
+
+    def test_content_digest_is_semantic(self):
+        rows = [{"prefix": "8.8.8.0/24", "asn": "AS15169", "maxLength": 26},
+                {"prefix": "2001:db8::/32", "asn": 15169, "maxLength": 48}]
+        a = VRPs(rows, 1, "a")
+        b = VRPs(list(reversed(rows)) + [dict(rows[0], maxLength=24)], 2, "b")
+        c = VRPs([dict(rows[0], maxLength=25), rows[1]], 3, "c")
+        self.assertEqual(rs.content_digest(a), rs.content_digest(b))
+        self.assertNotEqual(rs.content_digest(a), rs.content_digest(c))
+
+    def test_writer_cannot_run_during_read_lease(self):
+        self.capture()
+        with rs.leased_snapshot(self.root, CONFIG):
+            with self.assertRaises(BlockingIOError):
+                self.capture()
+
+
+if __name__ == "__main__":
+    unittest.main()
