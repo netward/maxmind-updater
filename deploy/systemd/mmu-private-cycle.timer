@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the private GeoIP cycle daily after the public schedule
+
+[Timer]
+OnCalendar=*-*-* 05:40:00 UTC
+AccuracySec=1min
+Persistent=false
+Unit=mmu-private-cycle.service
+
+[Install]
+WantedBy=timers.target

@@ -34,9 +34,9 @@ if [[ "$ROLE" == 'server' ]]; then
   INSTALLER='install-server.sh'
   # Only files managed by the installer; never remove generated or private data by default.
   PROGRAM_FILES=(
-    'bin/update-all.sh' 'bin/sync-providers.sh' 'downloader.py' 'verify.py' 'extract.py'
+    'bin/update-all.sh' 'bin/sync-providers.sh' 'bin/private-cycle.sh' 'downloader.py' 'verify.py' 'extract.py'
     'generate_asn_groups.py' 'build_geoip_dat.py' 'geobase_release.py' 'maxmind_data.py' 'build_inputs.py' 'generate_module.py' 'release_retention.py' 'build_cache.py' 'disk_guard.py' '.env.example' 'geodb-stage.env.example'
-    'providers/build_candidate.py' 'providers/managed_candidate.py' 'providers/sync_providers.py' 'providers/rpki_guard.py' 'providers/routinator_health.py' 'providers/rpki_disk.py' 'providers/rpki_snapshot.py' 'providers/rpki_lifecycle.py' 'providers/rpki_pipeline.py' 'providers/private_publication.py' 'providers/private_retention.py' 'providers/staged_publication.py'
+    'providers/build_candidate.py' 'providers/managed_candidate.py' 'providers/sync_providers.py' 'providers/rpki_guard.py' 'providers/routinator_health.py' 'providers/rpki_disk.py' 'providers/rpki_snapshot.py' 'providers/rpki_lifecycle.py' 'providers/rpki_pipeline.py' 'providers/private_cycle.py' 'providers/private_publication.py' 'providers/private_retention.py' 'providers/staged_publication.py'
     'providers/compare_providers.py' 'providers/reconcile_providers.py' 'providers/organization_policy.py'
     'providers/organization-policy.json' 'providers/fetch_providers.py' 'providers/fetch_bgp.py' 'providers/import_evidence.py'
   )
@@ -58,6 +58,8 @@ remove_role() {
   # Removing a role never requires a GitHub connection.
   if command -v systemctl >/dev/null 2>&1; then
     if [[ "$ROLE" == server ]]; then
+      systemctl disable --now mmu-private-cycle.timer 2>/dev/null || true
+      systemctl stop mmu-private-cycle.service 2>/dev/null || true
       systemctl disable --now mmu-provider-sync.timer 2>/dev/null || true
       systemctl stop mmu-provider-sync.service 2>/dev/null || true
       systemctl stop mmu-geodb-prepare.service mmu-geodb-activate.service 2>/dev/null || true
@@ -69,7 +71,8 @@ remove_role() {
   rm -f -- "$UNIT_DIR/$SERVICE" "$UNIT_DIR/$TIMER"
   if [[ "$ROLE" == server ]]; then
     rm -f -- "$UNIT_DIR/mmu-provider-sync.service" "$UNIT_DIR/mmu-provider-sync.timer" \
-      "$UNIT_DIR/mmu-geodb-prepare.service" "$UNIT_DIR/mmu-geodb-activate.service"
+      "$UNIT_DIR/mmu-geodb-prepare.service" "$UNIT_DIR/mmu-geodb-activate.service" \
+      "$UNIT_DIR/mmu-private-cycle.service" "$UNIT_DIR/mmu-private-cycle.timer"
   fi
   for file in "${PROGRAM_FILES[@]}"; do
     rm -f -- "$DEST/$file"

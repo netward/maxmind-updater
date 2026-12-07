@@ -1,0 +1,16 @@
+[Unit]
+Description=Sequential private GeoIP evidence and publication cycle
+Wants=network-online.target
+After=network-online.target maxmind-updater.service mmu-provider-sync.service mmu-geodb-prepare.service mmu-geodb-activate.service routinator.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/maxmind-updater
+ExecStart=/opt/maxmind-updater/bin/private-cycle.sh
+TimeoutStartSec=120min
+TimeoutStopSec=90s
+UMask=0077
+StateDirectory=mmu-private-cycle
+StateDirectoryMode=0700
+MemoryAccounting=yes
+IOAccounting=yes
