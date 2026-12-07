@@ -24,7 +24,7 @@ class LifecycleTests(unittest.TestCase):
 
     def test_success_and_failure_always_stop_owned_unit(self):
         for failure in (False, True):
-            with patch.object(rl, "check_config"), patch.object(rl, "assert_idle") as idle, \
+            with patch.object(rl, "report_usage"), patch.object(rl, "check_config"), patch.object(rl, "assert_idle") as idle, \
                  patch.object(rl, "wait_completed"), patch.object(rl, "assert_owned"), \
                  patch.object(rl, "command", return_value=Mock(returncode=0)) as cmd:
                 if failure:
@@ -51,7 +51,7 @@ class LifecycleTests(unittest.TestCase):
                 with rl.managed_session(Path("/tmp")):
                     self.fail("unexpected capture")
             self.assertEqual(cmd.call_args.args[:2], ("systemctl", "stop"))
-        with patch.object(rl, "check_config"), patch.object(rl, "assert_idle"), \
+        with patch.object(rl, "report_usage"), patch.object(rl, "check_config"), patch.object(rl, "assert_idle"), \
              patch.object(rl, "wait_completed"), patch.object(rl, "assert_owned"), \
              patch.object(rl, "state", return_value="active"), \
              patch.object(rl, "command", side_effect=[Mock(returncode=0), Mock(returncode=1)]):
@@ -102,6 +102,20 @@ class LifecycleTests(unittest.TestCase):
                 with rl.managed_session(Path("/tmp")):
                     self.fail("unexpected capture")
             self.assertEqual(cmd.call_args.args[:2], ("systemctl", "stop"))
+
+    def test_resource_counters_omit_unavailable_and_do_not_block_shutdown(self):
+        raw = "MemoryPeak=1048576\nMemorySwapPeak=[not set]\nCPUUsageNSec=123\nIOReadBytes=18446744073709551615\n"
+        with patch.object(rl, "command", return_value=Mock(stdout=raw)), \
+             patch.object(rl, "progress") as log:
+            rl.report_usage("test.service")
+            self.assertIn('"MemoryPeak": 1048576', log.call_args.args[0])
+            self.assertIn('"CPUUsageNSec": 123', log.call_args.args[0])
+            self.assertNotIn("MemorySwapPeak", log.call_args.args[0])
+            self.assertNotIn("IOReadBytes", log.call_args.args[0])
+        with patch.object(rl, "command", side_effect=subprocess.TimeoutExpired("systemctl", 5)), \
+             patch.object(rl, "progress") as log:
+            rl.report_usage("test.service")
+            self.assertIn("unavailable", log.call_args.args[0])
 
     def test_deferred_signals_restore_mask(self):
         initial = signal.pthread_sigmask(signal.SIG_BLOCK, set())
