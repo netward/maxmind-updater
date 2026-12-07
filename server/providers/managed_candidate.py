@@ -29,7 +29,7 @@ def settings(config):
             raise ValueError(f"candidate_build.{key} must be boolean")
     if value.get("rpki_mode", "off") not in ("off", "reject_invalid", "require_valid"):
         raise ValueError("Invalid candidate_build.rpki_mode")
-    if value.get("rpki_source", "file") not in ("file", "routinator_http"):
+    if value.get("rpki_source", "file") not in ("file", "routinator_http", "routinator_snapshot"):
         raise ValueError("Invalid candidate_build.rpki_source")
     age = value.get("rpki_max_age_hours", 24)
     if type(age) is not int or not 1 <= age <= 48:
@@ -92,12 +92,21 @@ def execute_with_evidence(base, root, config, policy, evidence, allow):
     if mode != "off":
         age = options.get("rpki_max_age_hours", 24)
         health = health_settings(config)
+        if options.get("rpki_source", "file") == "routinator_snapshot":
+            # Imported lazily to avoid private_publication / snapshot import cycle.
+            from rpki_snapshot import leased_snapshot
+            with leased_snapshot(root, config) as (_, _, vrps, _):
+                return build_with_vrps(base, root, config, policy, evidence, allow, builder, vrps, mode)
         if options.get("rpki_source", "file") == "routinator_http":
             vrps = refresh_local(root, age, health=health if health["enabled"] else None)
         else:
             if health["enabled"]:
                 raise ValueError("Routinator health gate requires rpki_source: routinator_http")
             vrps = load_vrps(root / "vrps.json", age)
+    return build_with_vrps(base, root, config, policy, evidence, allow, builder, vrps, mode)
+
+
+def build_with_vrps(base, root, config, policy, evidence, allow, builder, vrps, mode):
     cache = maintenance_settings(config)["candidate_cache"]
     key = fingerprint(base, config, policy, evidence, builder, vrps) if cache else None
     if cache:
