@@ -158,7 +158,8 @@ class ManagedCaptureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "shutdown failed"):
             self.capture(session)
         self.assertEqual((directory / "current.json").read_bytes(), pointer)
-        self.assertEqual(rs.current(directory, fixture.CONFIG)[1], first)
+        with rs.leased_snapshot(self.root, fixture.CONFIG) as (_, current, _, _):
+            self.assertEqual(current, first)
 
     def test_stale_cycle_rejected_before_commit(self):
         @contextmanager
