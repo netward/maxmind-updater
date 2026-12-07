@@ -341,10 +341,49 @@ candidate validation. Corrupt/missing references, unexpected entries,
 symlinks, hard-linked payloads and active read leases reject cleanup.
 No automatic retention or staging recovery is enabled. Incomplete
 .capture-* or .pointer-* directories (including interruption residue)
-block retention pending manual audit. A partial deletion can leave an
-incomplete old generation; subsequent prune fails closed. This does
+block retention pending manual audit. An eligible generation is atomically renamed to a private .prune-generation-* quarantine before recursive deletion. If interrupted, normal prune refuses to continue; use --resume-prune for a dry-run, then --resume-prune --apply after reviewing the plan. Recovery checks the live store, current pointer, prepared archive and explicit pins, and rejects unsafe quarantine layouts. Remaining quarantine bytes are not included in payload_bytes. This does
 not change current.json or touch the validator cache or public DAT.
 A prepared archive is checked for layout and matching snapshot
 manifest, not for successful activation with current source fingerprints.
 Archive evidence outside the snapshot root is not discovered
 automatically; preserve its generation explicitly if needed.
+
+### P2.6f.5f.2 two-thread real capture (2026-12-07, bc1a42d)
+
+277 local tests passed in 19.888s. Retention dry-run verified three
+live generations (332 MiB on disk), protected all three, and selected
+zero targets. The inspected one-thread generation contained 1043970
+VRPs (804219 IPv4 + 239751 IPv6), bootstrap=false; all TALs passed,
+LACNIC rejected 14 of 7247 points.
+
+Two-thread capture completed in 446.58s, readiness 397s, four HTTP 503
+heartbeats and 51 unavailable polls out of 52. Validator cgroup peak
+1561079808 bytes, swap peak 245354496 bytes, CPU 251753520000 ns,
+I/O reads 6060916736 bytes and writes 432783360 bytes. Controller
+max RSS 39300 KiB. 116 RRDP repositories / 9 failures; 9 rsync / 7
+failures, unchanged from prior run. Validator shutdown preceded import.
+Generation b0cab311df1e45cea92dcdb0792c5aa3 committed, exit 0.
+The manifest reports previous counts only; inspect the new generation
+for actual health counts. System swap peaked at about 367 MiB in
+vmstat and returned to 118 MiB after completion; memory PSI full
+avg10=0 and IO PSI full avg10=0.02 in the final sample.
+
+Readiness fell by 36.9% versus the optimized one-thread run (629s).
+This is an observed comparison, not a controlled benchmark.
+Recommended host profile: validation-threads=2, standard unit weights,
+unchanged timeouts and strict validation. The normal pipeline reads
+the host TOML; set two threads there after confirming no validator is
+running. One thread remains the rollback profile. Do not rerun
+network validation merely for a source-code change if the accepted
+snapshot and provider generation are still fresh. Reprepare and
+reaccept offline with the final code and existing verified evidence.
+
+Retention interruption handling: an eligible generation is renamed
+atomically within its store before deleting payloads. Normal prune
+stops on quarantine residue. Explicit --resume-prune dry-run lists
+resume_targets; --resume-prune --apply permits deleting those
+quarantines and other eligible generations only after checking the
+live store and references. Incomplete capture directories still
+require separate manual audit. Actual age-eligible deletion has
+not yet occurred on orchestrator; the new failure/recovery tests
+use synthetic snapshots. Retention remains manual.
