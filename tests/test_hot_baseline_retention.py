@@ -48,6 +48,34 @@ class HotBaselineRetentionTests(unittest.TestCase):
         self.assertEqual(self.run_retention(98), 1)
         self.assertFalse((self.root / "releases" / self.active).exists())
 
+    def test_unrelated_geoip_and_module_releases_still_pruned(self):
+        from geobase_release import publish
+        from generate_module import publish_module
+        from test_server_release import group
+        dat = self.root.parent / "third.dat"
+        report = self.root.parent / "third-report.json"
+        dat.write_bytes(group("google", b"\x09\x09\x09\x09") +
+                        group("private", b"\x0a\x00\x00\x00", 8))
+        report.write_text('{"google":{"cidr_count":1}}')
+        third = publish(dat, self.root / "geoip.dat", self.config, report)["sha256"]
+        mode.journal.switch(self.config, self.other)
+        module_old = mode.rb.output_snapshot(self.config, "module")["module.txt"]
+        publish_module(b"#!name=New\\n[Rule]\\n", self.root)
+        module_new = mode.rb.output_snapshot(self.config, "module")["module.txt"]
+        for store, digest, age in (("releases", third, 100),
+                                   ("releases", self.active, 99),
+                                   ("releases", self.other, 0),
+                                   ("module-releases", module_old, 100),
+                                   ("module-releases", module_new, 0)):
+            stamp = self.now - age * HOUR
+            os.utime(self.root / store / digest, ns=(stamp, stamp))
+        self.assertEqual(self.run_retention(protect_baseline=True), 0)
+        self.assertEqual(self.run_retention(49, protect_baseline=True), 2)
+        self.assertFalse((self.root / "releases" / third).exists())
+        self.assertFalse((self.root / "module-releases" / module_old).exists())
+        self.assertEqual(mode.hashes(self.root / "releases" / self.active), self.pin["files"])
+        self.assertTrue((self.root / "module-releases" / module_new).exists())
+
     def test_dry_run_does_not_change_state(self):
         before = fixtures.fixture.files(self.root.parent)
         self.assertEqual(self.run_retention(49, protect_baseline=True, dry_run=True), 0)
