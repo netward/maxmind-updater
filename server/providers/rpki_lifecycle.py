@@ -33,6 +33,7 @@ HARDENING = (
     "StateDirectory=routinator", "SystemCallArchitectures=native",
     "SystemCallErrorNumber=EPERM", "SystemCallFilter=@system-service",
     "CapabilityBoundingSet=", "Nice=5", "CPUWeight=50", "IOWeight=50",
+    "MemoryAccounting=yes", "IOAccounting=yes",
 )
 
 
@@ -94,6 +95,27 @@ def assert_owned(unit):
 
 def progress(message):
     print(f"[RPKI] {message}", file=sys.stderr, flush=True)
+
+
+USAGE_FIELDS = ("MemoryCurrent", "MemoryPeak", "MemorySwapCurrent",
+                "MemorySwapPeak", "CPUUsageNSec", "IOReadBytes", "IOWriteBytes")
+
+
+def report_usage(unit):
+    """Best-effort telemetry before --collect removes the transient unit."""
+    try:
+        result = command("systemctl", "show", unit,
+                         *("-p" + key for key in USAGE_FIELDS), timeout=5)
+        values = {}
+        for line in result.stdout.splitlines():
+            key, sep, value = line.partition("=")
+            if sep and key in USAGE_FIELDS and value.isascii() and value.isdecimal():
+                number = int(value)
+                if number < 2**64 - 1:
+                    values[key] = number
+        progress("Transient unit resource counters: " + json.dumps(values, sort_keys=True))
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        progress("Transient unit resource counters unavailable: " + type(exc).__name__)
 
 
 def retryable_status(exc):
@@ -167,6 +189,7 @@ def managed_session(stage, timeout=1800):
         progress("Downloading coherent status and VRP export")
         yield started
         assert_owned(unit)
+        report_usage(unit)
     finally:
         # A unique unit name avoids stopping any pre-existing instance. Even
         # on ambiguous start failure, only our own transient unit is targeted.
