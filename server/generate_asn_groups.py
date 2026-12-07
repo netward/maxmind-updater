@@ -12,11 +12,6 @@ import tempfile
 import yaml
 
 BASE = Path("/opt/maxmind-updater")
-CONFIG = yaml.safe_load((BASE / "config.yaml").read_text(encoding="utf-8"))
-CSV_DIR = BASE / "current/data"
-GENERATED = BASE / "generated"
-OUT_DIR = GENERATED / "text"
-REPORT = GENERATED / "report.json"
 
 
 def match_org(org: str, group: dict) -> bool:
@@ -34,16 +29,22 @@ def match_org(org: str, group: dict) -> bool:
     raise ValueError(f"Unknown match mode: {mode}")
 
 
-def generate() -> None:
-    groups = CONFIG["groups"]
+def generate(base=BASE, config=None, generated=None) -> None:
+    if config is None:
+        config = yaml.safe_load((base / "config.yaml").read_text(encoding="utf-8"))
+    csv_dir = base / "current/data"
+    generated = generated if generated is not None else base / "generated"
+    out_dir = generated / "text"
+    report_path = generated / "report.json"
+    groups = config["groups"]
     if not isinstance(groups, dict) or not groups:
         raise ValueError("No ASN groups configured")
     for tag in groups:
         if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,79}", tag):
             raise ValueError(f"Unsafe ASN group name: {tag}")
     csv_files = [
-        CSV_DIR / "GeoLite2-ASN-Blocks-IPv4.csv",
-        CSV_DIR / "GeoLite2-ASN-Blocks-IPv6.csv",
+        csv_dir / "GeoLite2-ASN-Blocks-IPv4.csv",
+        csv_dir / "GeoLite2-ASN-Blocks-IPv6.csv",
     ]
     for path in csv_files:
         if not path.is_file():
@@ -71,8 +72,8 @@ def generate() -> None:
                     matched[tag][org] = matched[tag].get(org, 0) + 1
 
     report = {}
-    GENERATED.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".asn-text-", dir=GENERATED) as directory:
+    generated.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".asn-text-", dir=generated) as directory:
         stage = Path(directory) / "text"
         stage.mkdir()
         for tag in groups:
@@ -89,24 +90,24 @@ def generate() -> None:
                 "matched_organizations": dict(sorted(matched[tag].items())),
             }
             print(f"{tag}: {len(cidrs)} CIDRs")
-        previous = GENERATED / ".text.mmu-old"
+        previous = generated / ".text.mmu-old"
         if previous.exists():
             raise ValueError(f"Stale ASN backup requires manual review: {previous}")
-        if OUT_DIR.exists():
-            os.replace(OUT_DIR, previous)
+        if out_dir.exists():
+            os.replace(out_dir, previous)
         try:
-            os.replace(stage, OUT_DIR)
+            os.replace(stage, out_dir)
         except Exception:
             if previous.exists():
-                os.replace(previous, OUT_DIR)
+                os.replace(previous, out_dir)
             raise
         if previous.exists():
             shutil.rmtree(previous)
 
-    tmp = REPORT.with_name(".report.json.tmp")
+    tmp = report_path.with_name(".report.json.tmp")
     tmp.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, REPORT)
-    print(f"Report written to {REPORT}")
+    os.replace(tmp, report_path)
+    print(f"Report written to {report_path}")
 
 
 if __name__ == "__main__":
