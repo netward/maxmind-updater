@@ -59,6 +59,12 @@ def run(base, root, config):
     start = time.monotonic()
     sp.activate(base, root, config, "candidate")
     active = verify_active(root, candidate)
+    channel = root / "publication"
+    pin = json.loads((channel / "baseline-pin.json").read_text())
+    require(pin["sha256"] == baseline, "Candidate activation did not pin the staged baseline")
+    require(pp.sha256(channel / "releases" / baseline / "geoip.dat") == baseline,
+            "Pinned baseline differs from prepared DAT")
+    print("Staged MaxMind baseline pinned without switching active candidate", flush=True)
     print(f"Candidate activation verified: {time.monotonic()-start:.3f}s", flush=True)
     rl.assert_idle()
 
