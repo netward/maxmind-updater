@@ -72,3 +72,35 @@ def load_vrps(path, max_age_hours=24, now=None):
     if not all(result.tables.values()):
         raise ValueError("VRP export must contain IPv4 and IPv6")
     return result
+
+
+
+def refresh_local(root, max_age_hours=24):
+    """Fetch a trusted already-running loopback RP, without proxies or redirects."""
+    import os
+    import subprocess
+    import tempfile
+    from fetch_providers import private_dir
+    root = private_dir(root)
+    target = root / "vrps.json"
+    if target.is_symlink() or (target.exists() and not target.is_file()):
+        raise ValueError("Unsafe VRP destination")
+    with tempfile.TemporaryDirectory(prefix=".vrps-", dir=root) as tmp:
+        stage = Path(tmp) / "vrps.json"
+        subprocess.run(["curl", "--disable", "--noproxy", "*", "--proto", "=http",
+                        "--fail", "--silent", "--show-error", "--connect-timeout", "5",
+                        "--max-time", "120", "--max-filesize", str(256 * 1024**2),
+                        "--output", str(stage), "http://127.0.0.1:8323/json"],
+                       check=True, timeout=130, env={"PATH": os.defpath})
+        result = load_vrps(stage, max_age_hours)
+        stage.chmod(0o600)
+        with stage.open("rb") as handle:
+            os.fsync(handle.fileno())
+        os.replace(stage, target)
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    print("Routinator VRP export refreshed", flush=True)
+    return result
