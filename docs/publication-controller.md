@@ -138,3 +138,32 @@ no Candidate exposure. No production integration yet. Baseline storage
 retention, abandoned staging cleanup and provenance from the daily builder
 must be designed before deployment; arbitrary active public releases must
 not be automatically treated as MaxMind once promotion is implemented.
+
+
+## P2.7e — isolated publication mode policy rehearsal
+
+Run `python3 scripts/rehearse_publication_mode.py --target <known historical public MaxMind SHA256>`
+under PrivateNetwork=yes from a checkout. Only a fresh private copy of two
+public MaxMind releases is used. The older release is a Candidate *surrogate*;
+the boolean eligibility gate is injected test input, not a production freshness,
+provenance, semantic or redistribution authorization. The fixture carries the
+exact four immutable file hashes; all reports retain promotion_authorized=false.
+
+The default mode is maxmind. Strict candidate rejects an ineligible fixture,
+auto chooses candidate when explicitly eligible and MaxMind otherwise. Unknown
+modes, corrupted bytes, pending journals, missing hot baseline, or transaction
+errors fail closed; auto never catches a transaction error and retries another
+switch. The hot baseline must already exist and match the independent pin; cold
+reimport is a separate recovery path. Policy planning does not write. Apply
+uses the durable journal, and derives the current release from latest.json,
+not a separate mode pointer. The rehearsal checks default mode and strict
+denial, activates the eligible surrogate, revokes eligibility and returns to
+MaxMind with auto, leaving real source and module unchanged. Controller plan,
+switch and full elapsed timings are separate from enclosing rehearsal timing.
+
+PR #38 host cold reimport + switch took 48.409s, exceeding 30s. A hot fallback
+copy protected by production retention is therefore required; cold recovery
+remains independent. No timing guarantee yet. This step does NOT persist
+production desired mode, alter the builder/cache/retention, implement real
+evidence eligibility, or install production commands. All those gates are
+required before production publication; licensing clearance remains separate.
