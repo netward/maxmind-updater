@@ -70,6 +70,13 @@ class LifecycleTests(unittest.TestCase):
             rl.wait_completed(Path("/tmp"), "test.service", start, 60)
             self.assertEqual(status.call_count, 2)
 
+    def test_completed_payload_when_next_cycle_already_started(self):
+        start = datetime.now(timezone.utc)
+        raw = {"lastUpdateStart": (start+timedelta(seconds=2)).isoformat(),
+               "lastUpdateDone": (start+timedelta(seconds=1)).isoformat()}
+        with patch.object(rl, "assert_owned"), patch.object(rl.rh, "fetch_status", return_value=raw):
+            rl.wait_completed(Path("/tmp"), "test.service", start, 60)
+
     def test_startup_503_retried_but_unexpected_http_fails(self):
         start = datetime.now(timezone.utc)
         fresh = {"lastUpdateStart": start.isoformat(),
@@ -129,12 +136,12 @@ class ManagedCaptureTests(unittest.TestCase):
             finally:
                 running = False
 
-        load = rs.load_vrps
+        load = rs.build_index
         def checked(*args, **kwargs):
             self.assertFalse(running)
             return load(*args, **kwargs)
 
-        with patch.object(rs, "load_vrps", side_effect=checked):
+        with patch.object(rs, "build_index", side_effect=checked):
             self.capture(session)
         self.assertTrue((rs.store(self.root) / "current.json").exists())
 
