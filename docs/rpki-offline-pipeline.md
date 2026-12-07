@@ -84,3 +84,46 @@ and verify all five TALs and per-family counts. Index throughput,
 actual resource improvements and full host acceptance are not implied
 by synthetic CI. Do not merge the stacked draft PRs or purge old
 private artifacts until these checks succeed.
+
+## First real-host capture (2026-12-07, 71d5a79)
+
+On orchestrator (2 vCPU, 1.9 GiB RAM), all 263 tests passed using a
+disk-backed TMPDIR; /tmp is a 979 MiB tmpfs and cannot satisfy the real
+disk guard. The first managed capture completed in 333.01 s, initial
+validation in about 291 s, with no remaining validator or transient unit.
+Controller maximum RSS was 41028 KiB (not the validator's RSS);
+offline inspect took 2.80 s and 39700 KiB maximum RSS. Native JSON
+was 90223306 bytes, SQLite 24694784 bytes; accepted IPv4/IPv6 counts
+were 802368/237199. All five TALs were present. LACNIC had 289 rejected
+and 6966 valid publication points (3.98%, below the 5% gate).
+This first snapshot bootstrapped count history; the next capture must
+also pass regression against that history. System swap was unchanged
+at approximately 105 MiB; vmstat showed substantial IO wait, not
+sustained swap-out. The validator's own peak memory was not measured.
+
+The controller now logs available transient unit resource counters just
+before shutdown; values are systemd bytes or nanoseconds and missing
+counters are omitted. This is diagnostic only and does not change the
+snapshot format or health policy.
+
+For a small-host test suite, use a private disk-backed directory:
+```bash
+install -d -m 0700 "$TEST_ROOT/tmp"
+TMPDIR="$TEST_ROOT/tmp" /usr/bin/python3 -m unittest discover -s tests -v
+```
+
+For isolated offline build acceptance, reuse a fresh previously verified
+provider generation (under its shared .sync.lock, copy the active
+generation and current.json together into a separate private root) and
+a copy of the MaxMind fixture and config. Do not copy previous prepared
+archives, publication or caches. Verify provider status/freshness and
+the copied snapshot under the candidate configuration. Then run
+staged_publication.py prepare --mode candidate directly to exercise
+offline building without another RPKI capture. This is a test of the
+already saved snapshot, not the daily pipeline's mandatory refresh.
+Use unchanged code, MaxMind and config for activate; an isolated new
+root containing only prepared-publication.zip is the safe auto fallback
+test. No additional downloads or public publication are required if the
+fixtures remain fresh. If any freshness or checksum gate fails, stop
+rather than relax policy. A separate pipeline run must still verify the
+full sequential path and collect validator metrics before production.
