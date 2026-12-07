@@ -98,3 +98,13 @@ rpki_health:
   enabled: false
   max_rejected_percent: 5
   max_drop_percent: 10
+
+# Opt-in cleanup of experimental artifacts; independent of production retention.
+candidate_retention:
+  enabled: false
+  keep_last: 3
+  min_age_hours: 48
+private_release_retention:
+  enabled: false
+  keep_last: 5
+  min_age_hours: 48
