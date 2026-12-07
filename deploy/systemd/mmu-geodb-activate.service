@@ -1,0 +1,12 @@
+[Unit]
+Description=Activate a private Netward GeoDB release
+After=maxmind-updater.service mmu-provider-sync.service routinator.service mmu-geodb-prepare.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/maxmind-updater
+Environment=MMU_GEODB_MODE=maxmind
+EnvironmentFile=-/opt/maxmind-updater/geodb-stage.env
+ExecStart=/usr/bin/python3 -u /opt/maxmind-updater/providers/staged_publication.py activate --mode ${MMU_GEODB_MODE}
+TimeoutStartSec=10min
+UMask=0077

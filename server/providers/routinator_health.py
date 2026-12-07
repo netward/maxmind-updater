@@ -5,6 +5,7 @@ from pathlib import Path
 import argparse
 import fcntl
 import json
+import math
 import os
 import re
 import stat
@@ -54,13 +55,18 @@ def stamp(value):
     return parsed.astimezone(timezone.utc)
 
 
-def fetch_status(directory):
+def fetch_status(directory, *, startup=False):
     path = directory / "status.json"
-    subprocess.run(["curl", "--disable", "--noproxy", "*", "--proto", "=http",
-                    "--fail", "--silent", "--show-error", "--connect-timeout", "5",
-                    "--max-time", "30", "--max-filesize", str(16 * 1024**2),
-                    "--output", str(path), "http://127.0.0.1:8323/api/v1/status"],
-                   check=True, timeout=40, env={"PATH": os.defpath})
+    cmd = ["curl", "--disable", "--noproxy", "*", "--proto", "=http",
+           "--fail", "--silent", "--show-error", "--connect-timeout", "5",
+           "--max-time", "30", "--max-filesize", str(16 * 1024**2)]
+    if startup:
+        # Keep the exact HTTP status separate from curl's exit code. The
+        # lifecycle controller decides whether an error is retryable.
+        cmd.extend(["--write-out", "%{http_code}"])
+    cmd.extend(["--output", str(path), "http://127.0.0.1:8323/api/v1/status"])
+    kwargs = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True} if startup else {}
+    subprocess.run(cmd, check=True, timeout=40, env={"PATH": os.defpath}, **kwargs)
     if not 0 < path.stat().st_size <= 16 * 1024**2:
         raise ValueError("Invalid Routinator status size")
     return obj(json.loads(path.read_text(encoding="utf-8")))
@@ -97,8 +103,24 @@ def check_status(raw, options, max_age_hours, previous=None, now=None):
     start, done = stamp(raw["lastUpdateStart"]), stamp(raw["lastUpdateDone"])
     if abs(now - clock) > timedelta(minutes=2):
         raise ValueError("Routinator clock differs from local time")
-    if not start <= done <= now or now - start > timedelta(hours=max_age_hours):
-        raise ValueError("Routinator validation incomplete, stale or in future")
+    if start > now or done > now:
+        raise ValueError("Routinator validation timestamp in future")
+    updating = start > done
+    if now - done > timedelta(hours=max_age_hours):
+        raise ValueError("Routinator completed validation is stale")
+    if updating:
+        # lastUpdateStart refers to the running cycle. The duration and
+        # lastUpdateDone describe the previous completed cycle.
+        duration = raw.get("lastUpdateDuration")
+        if (type(duration) not in (int, float) or not 0 <= duration <= max_age_hours * 3600
+                or not math.isfinite(duration)):
+            raise ValueError("Routinator completed validation duration unavailable or invalid")
+        # Duration may be truncated to seconds. Use a conservative lower bound.
+        completed_start = done - timedelta(seconds=duration + 1)
+    else:
+        completed_start = start
+    if now - completed_start > timedelta(hours=max_age_hours):
+        raise ValueError("Routinator completed validation is stale")
     version = raw["version"]
     if not isinstance(version, str) or not version.startswith("routinator/"):
         raise ValueError("Unexpected validator version")
@@ -125,15 +147,23 @@ def check_status(raw, options, max_age_hours, previous=None, now=None):
             if (previous[key] - values[key]) * 100 > previous[key] * options["max_drop_percent"]:
                 raise ValueError(f"RPKI count regression: {key}: {previous[key]} -> {values[key]}")
     return {"version": version, "serial": number(raw["serial"]),
-            "validation_start": start.isoformat(), "validation_done": done.isoformat(),
+            "validation_start": completed_start.isoformat(), "validation_done": done.isoformat(),
+            "validation_state": "updating" if updating else "completed",
+            "current_update_start": start.isoformat(),
             "counts": values, "tals": details, "bootstrap": previous is None}
 
 
+def same_completed_validation(before, after):
+    # A new cycle START alone does not change the completed payload.
+    # A new completion, serial, count or TAL change is still rejected.
+    return all(before[field] == after[field] for field in
+               ("version", "serial", "validation_done", "counts", "tals"))
+
+
 def check_export(before, after, vrps):
-    # Reject a concurrent update or restart during the two HTTP requests.
-    if before != after:
+    if not same_completed_validation(before, after):
         raise ValueError("Routinator validation changed during VRP download; retry")
-    start = int(stamp(after["validation_start"]).timestamp())
+    start = max(int(stamp(state["validation_start"]).timestamp()) for state in (before, after))
     done = int(stamp(after["validation_done"]).timestamp())
     if not start <= vrps.generated <= done:
         raise ValueError("VRP export timestamp differs from completed validation")

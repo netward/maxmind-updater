@@ -2,6 +2,7 @@
 """Acquire or normalize BGP snapshots for private, explicit evidence imports."""
 from __future__ import annotations
 
+from contextlib import closing
 import argparse
 import ipaddress
 import re
@@ -86,7 +87,7 @@ def sync(root, source, family, url=None, expected=None, allow_unverified=False,
         stage = Path(temp) / "evidence.sqlite3"
         import_source(source, path, stage, expected=expected, allow_unverified=allow_unverified)
         import sqlite3
-        with sqlite3.connect(stage) as db:
+        with closing(sqlite3.connect(stage)) as db, db:
             if db.execute("SELECT DISTINCT family FROM evidence").fetchall() != [(family,)]:
                 raise ValueError("Unexpected BGP address family")
         if out.is_symlink() or (out.exists() and not out.is_file()):
@@ -117,7 +118,7 @@ def normalize_rib(input_path, output_path):
     with tempfile.TemporaryDirectory(prefix=".rib-", dir=output_path.parent) as temp:
         dbpath = Path(temp) / "unique.sqlite3"
         stage = Path(temp) / "prefixes.tsv"
-        with sqlite3.connect(dbpath) as db:
+        with closing(sqlite3.connect(dbpath)) as db, db:
             db.execute("CREATE TABLE routes (record TEXT PRIMARY KEY) WITHOUT ROWID")
             batch = []
             with input_path.open(encoding="utf-8") as stream:

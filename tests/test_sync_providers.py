@@ -1,3 +1,4 @@
+from contextlib import closing
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -117,7 +118,7 @@ class SyncTests(unittest.TestCase):
     def test_integrity_row_and_family_gate(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "test.sqlite3"
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 db.execute("CREATE TABLE dataset(source,input_sha256,checksum_matched,imported_at,row_count,schema_version)")
                 db.execute("INSERT INTO dataset VALUES (?,?,?,?,?,?)", ("ripe-ris", "a"*64, 0, "now", 10000, 1))
                 db.execute("CREATE TABLE evidence(family)")
@@ -127,7 +128,7 @@ class SyncTests(unittest.TestCase):
                 sp.inspect_database(path, "ripe-ris", 4, URLS[4])
             with self.assertRaisesRegex(ValueError, "small"):
                 sp.inspect_database(path, "ripe-ris", 6, URLS[6], {"rows": 20001})
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 db.execute("DELETE FROM evidence")
             with self.assertRaisesRegex(ValueError, "row count"):
                 sp.inspect_database(path, "ripe-ris", 6, URLS[6])

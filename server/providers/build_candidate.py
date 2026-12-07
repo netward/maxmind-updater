@@ -39,8 +39,10 @@ def union(ranges):
     return result
 
 
-def route_records(db, family, vrps=None, rpki_mode="off", relevant=None, rpki_counts=None):
+def route_records(db, family, vrps=None, rpki_mode="off", relevant=None, rpki_counts=None, *, rpki_ranges=None):
     """Collapse all observations of a prefix; ambiguous origin remains unknown."""
+    from bisect import bisect_left
+    ends = [b for _, b in rpki_ranges] if rpki_ranges is not None else None
     bits = 32 if family == 4 else 128
     query = ("SELECT ip_start,ip_end,prefix_length,origin_groups FROM evidence "
              "WHERE family=? ORDER BY ip_start,prefix_length")
@@ -72,7 +74,13 @@ def route_records(db, family, vrps=None, rpki_mode="off", relevant=None, rpki_co
                 n = g[0]
                 if n != 23456 and not 64512 <= n <= 65535 and n < 4200000000:
                     origin = n
-        if vrps is not None and origin is not None and (relevant is None or origin in relevant):
+        # Every covering or more-specific route intersecting prepared additions
+        # must still be validated; unrelated routes cannot affect that scope.
+        intersects = True
+        if ends is not None:
+            index = bisect_left(ends, start)
+            intersects = index < len(ends) and rpki_ranges[index][0] <= end
+        if vrps is not None and origin is not None and intersects and (relevant is None or origin in relevant):
             status = vrps.validate(family, start, length, origin)
             if rpki_counts is not None:
                 rpki_counts[status] += 1

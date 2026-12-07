@@ -1,0 +1,13 @@
+[Unit]
+Description=Prepare a private Netward GeoDB release
+After=maxmind-updater.service mmu-provider-sync.service routinator.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/maxmind-updater
+Environment=MMU_GEODB_MODE=maxmind
+EnvironmentFile=-/opt/maxmind-updater/geodb-stage.env
+ExecStart=/usr/bin/python3 -u /opt/maxmind-updater/providers/rpki_pipeline.py --mode ${MMU_GEODB_MODE}
+TimeoutStartSec=90min
+TimeoutStopSec=90s
+UMask=0077

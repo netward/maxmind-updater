@@ -13,16 +13,33 @@ SOURCE="$REPO_ROOT/server"
 DEST="/opt/maxmind-updater"
 
 for file in downloader.py verify.py extract.py generate_asn_groups.py \
-            build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py generate_module.py release_retention.py build_cache.py disk_guard.py config.yaml bin/update-all.sh bin/sync-providers.sh .env.example; do
+            build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py generate_module.py release_retention.py build_cache.py disk_guard.py config.yaml bin/update-all.sh bin/sync-providers.sh .env.example geodb-stage.env.example; do
   if [[ ! -f "$SOURCE/$file" ]]; then
     echo "Missing source file: $SOURCE/$file" >&2
     exit 1
   fi
 done
 
-for file in build_candidate.py managed_candidate.py sync_providers.py rpki_guard.py routinator_health.py private_publication.py private_retention.py compare_providers.py reconcile_providers.py organization_policy.py organization-policy.json fetch_providers.py fetch_bgp.py import_evidence.py; do
+for file in build_candidate.py managed_candidate.py sync_providers.py rpki_guard.py routinator_health.py rpki_disk.py rpki_snapshot.py rpki_lifecycle.py rpki_pipeline.py private_publication.py private_retention.py staged_publication.py compare_providers.py reconcile_providers.py organization_policy.py organization-policy.json fetch_providers.py fetch_bgp.py import_evidence.py; do
   [[ -f "$SOURCE/providers/$file" ]] || { echo "Missing provider file: $file" >&2; exit 1; }
 done
+
+for unit in maxmind-updater.service maxmind-updater.timer mmu-provider-sync.service mmu-provider-sync.timer mmu-geodb-prepare.service mmu-geodb-activate.service; do
+  [[ -f "$SCRIPT_DIR/systemd/$unit" ]] || { echo "Missing systemd unit: $unit" >&2; exit 1; }
+done
+
+# Do not replace code or unit files while any cooperating updater is using
+# them. The operator must also stop timers before upgrading an old install.
+# flock is supplied by util-linux on the supported distributions.
+if ! command -v flock >/dev/null 2>&1; then
+  echo 'Install util-linux before running the server installer' >&2
+  exit 1
+fi
+exec 9>/run/lock/maxmind-updater.lock
+if ! flock -n 9; then
+  echo 'Another MaxMind server operation is running; installation refused' >&2
+  exit 75
+fi
 
 if ! command -v apt-get >/dev/null 2>&1; then
   echo "This installer supports Ubuntu/Debian (apt-get) only" >&2
@@ -31,7 +48,7 @@ fi
 
 echo '[1/5] Installing dependencies'
 apt-get update
-apt-get install -y python3 python3-yaml unzip curl git golang-go ca-certificates util-linux
+apt-get install -y python3 python3-yaml python3-ijson unzip curl git golang-go ca-certificates util-linux
 
 if [[ ! -x /usr/local/bin/geoip ]]; then
   echo 'Installing github.com/v2fly/geoip@latest (existing unpinned dependency)'
@@ -61,13 +78,14 @@ for file in downloader.py verify.py extract.py generate_asn_groups.py \
   install -m 0755 "$SOURCE/$file" "$DEST/$file"
 done
 install -d -m 0700 "$DEST/providers"
-for file in build_candidate.py managed_candidate.py sync_providers.py rpki_guard.py routinator_health.py private_publication.py private_retention.py compare_providers.py reconcile_providers.py organization_policy.py fetch_providers.py fetch_bgp.py import_evidence.py; do
+for file in build_candidate.py managed_candidate.py sync_providers.py rpki_guard.py routinator_health.py rpki_disk.py rpki_snapshot.py rpki_lifecycle.py rpki_pipeline.py private_publication.py private_retention.py staged_publication.py compare_providers.py reconcile_providers.py organization_policy.py fetch_providers.py fetch_bgp.py import_evidence.py; do
   install -m 0700 "$SOURCE/providers/$file" "$DEST/providers/$file"
 done
 install -m 0600 "$SOURCE/providers/organization-policy.json" "$DEST/providers/organization-policy.json"
 install -m 0755 "$SOURCE/bin/update-all.sh" "$DEST/bin/update-all.sh"
 install -m 0700 "$SOURCE/bin/sync-providers.sh" "$DEST/bin/sync-providers.sh"
 install -m 0644 "$SOURCE/.env.example" "$DEST/.env.example"
+install -m 0644 "$SOURCE/geodb-stage.env.example" "$DEST/geodb-stage.env.example"
 
 if [[ ! -f "$DEST/config.yaml" ]]; then
   install -m 0644 "$SOURCE/config.yaml" "$DEST/config.yaml"
@@ -88,7 +106,7 @@ install -m 0644 "$SCRIPT_DIR/systemd/maxmind-updater.service" \
   /etc/systemd/system/maxmind-updater.service
 install -m 0644 "$SCRIPT_DIR/systemd/maxmind-updater.timer" \
   /etc/systemd/system/maxmind-updater.timer
-for unit in mmu-provider-sync.service mmu-provider-sync.timer; do
+for unit in mmu-provider-sync.service mmu-provider-sync.timer mmu-geodb-prepare.service mmu-geodb-activate.service; do
   install -m 0644 "$SCRIPT_DIR/systemd/$unit" "/etc/systemd/system/$unit"
 done
 systemctl daemon-reload
