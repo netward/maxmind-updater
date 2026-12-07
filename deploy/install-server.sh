@@ -13,7 +13,7 @@ SOURCE="$REPO_ROOT/server"
 DEST="/opt/maxmind-updater"
 
 for file in downloader.py verify.py extract.py generate_asn_groups.py \
-            build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py generate_module.py release_retention.py build_cache.py disk_guard.py config.yaml bin/update-all.sh bin/sync-providers.sh .env.example geodb-stage.env.example; do
+            build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py generate_module.py release_retention.py build_cache.py disk_guard.py config.yaml bin/update-all.sh bin/sync-providers.sh bin/private-cycle.sh .env.example geodb-stage.env.example; do
   if [[ ! -f "$SOURCE/$file" ]]; then
     echo "Missing source file: $SOURCE/$file" >&2
     exit 1
@@ -24,7 +24,7 @@ for file in build_candidate.py managed_candidate.py sync_providers.py rpki_guard
   [[ -f "$SOURCE/providers/$file" ]] || { echo "Missing provider file: $file" >&2; exit 1; }
 done
 
-for unit in maxmind-updater.service maxmind-updater.timer mmu-provider-sync.service mmu-provider-sync.timer mmu-geodb-prepare.service mmu-geodb-activate.service; do
+for unit in maxmind-updater.service maxmind-updater.timer mmu-provider-sync.service mmu-provider-sync.timer mmu-geodb-prepare.service mmu-geodb-activate.service mmu-private-cycle.service mmu-private-cycle.timer; do
   [[ -f "$SCRIPT_DIR/systemd/$unit" ]] || { echo "Missing systemd unit: $unit" >&2; exit 1; }
 done
 
@@ -84,6 +84,7 @@ done
 install -m 0600 "$SOURCE/providers/organization-policy.json" "$DEST/providers/organization-policy.json"
 install -m 0755 "$SOURCE/bin/update-all.sh" "$DEST/bin/update-all.sh"
 install -m 0700 "$SOURCE/bin/sync-providers.sh" "$DEST/bin/sync-providers.sh"
+install -m 0700 "$SOURCE/bin/private-cycle.sh" "$DEST/bin/private-cycle.sh"
 install -m 0644 "$SOURCE/.env.example" "$DEST/.env.example"
 install -m 0644 "$SOURCE/geodb-stage.env.example" "$DEST/geodb-stage.env.example"
 
@@ -106,7 +107,7 @@ install -m 0644 "$SCRIPT_DIR/systemd/maxmind-updater.service" \
   /etc/systemd/system/maxmind-updater.service
 install -m 0644 "$SCRIPT_DIR/systemd/maxmind-updater.timer" \
   /etc/systemd/system/maxmind-updater.timer
-for unit in mmu-provider-sync.service mmu-provider-sync.timer mmu-geodb-prepare.service mmu-geodb-activate.service; do
+for unit in mmu-provider-sync.service mmu-provider-sync.timer mmu-geodb-prepare.service mmu-geodb-activate.service mmu-private-cycle.service mmu-private-cycle.timer; do
   install -m 0644 "$SCRIPT_DIR/systemd/$unit" "/etc/systemd/system/$unit"
 done
 systemctl daemon-reload
@@ -117,3 +118,5 @@ echo 'Country categories are built from MaxMind Country CSV by default.'
 echo 'The installer preserves existing publication-directory ACL.'
 echo 'Configure and test: systemctl start maxmind-updater.service'
 echo 'Enable timer after success: systemctl enable --now maxmind-updater.timer'
+
+echo 'Private cycle service and timer installed; enable only after explicit configuration and acceptance.'
