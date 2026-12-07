@@ -127,3 +127,48 @@ test. No additional downloads or public publication are required if the
 fixtures remain fresh. If any freshness or checksum gate fails, stop
 rather than relax policy. A separate pipeline run must still verify the
 full sequential path and collect validator metrics before production.
+
+## Real offline DAT preparation (2026-12-07, 488a69c)
+
+On orchestrator, the updated 264-test suite ran in 15.678 s with no
+ResourceWarning in the supplied log. The copied provider generation
+passed its checks and freshness gate; IPinfo 4,592,994 records, CAIDA
+IPv4/IPv6 1,175,735/272,393, RIS IPv4/IPv6 1,269,301/321,334.
+BGP evidence still uses the explicit HTTPS-only opt-in (no matching
+upstream checksums); local database hashes remain mandatory.
+The same schema-2 RPKI snapshot passed offline inspection.
+The strict candidate prepare completed in 426.54 s with exit status 0,
+518480 KiB maximum RSS as reported by GNU time and a 33 MiB prepared
+ZIP. Both DATs and exact binary coverage were verified, with no
+Routinator process observed before or after the run. Available system
+RAM was 1.5 GiB both before and after; swap 109/110 MiB.
+This does not measure concurrent aggregate RSS or the validator's
+peak memory. Actual group coverage additions and route validation
+counts are in candidate-report.json, not in the supplied console log.
+
+### Offline activation and isolated fallback acceptance
+
+Do not change server/provider Python sources, server Python sources,
+the MaxMind fixture, organization policy or candidate configuration
+between prepare and activate. The prepared archive pins those inputs.
+The acceptance runner lives outside the pinned source directories.
+
+```bash
+/usr/bin/python3 -u scripts/test-offline-activation.py \
+    --base "$TEST_BASE" --root "$SNAP_ROOT"
+```
+
+The runner takes the shared updater's exclusive lock, verifies the
+archive input fingerprint, activates the prepared candidate in the
+original private channel, checks both flat and immutable DAT SHA-256,
+and copies that active channel and archive into a new private sibling
+directory. The copy deliberately lacks provider/RPKI evidence. Strict
+candidate activation must reject without changing its manifest; auto
+must switch that same isolated channel to the staged baseline and pin
+it. The original candidate channel and archive must remain unchanged.
+Normal coverage regression gates remain in force. A failure is an
+acceptance blocker, not a reason to bypass policy. The script retains
+the isolated fallback directory for inspection and does not install or
+publish anything to production. All freshness limits still apply.
+The next stage is a full sequential prepare with fresh Routinator
+telemetry and previous-count regression, followed by activation.
