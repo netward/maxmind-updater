@@ -51,3 +51,31 @@ fingerprint changes.
 Do not alter existing schedules, builder fingerprints, Nginx or production data
 at this stage. Recovery/rollback and public promotion are deliberately separate
 from the RPKI retention deployment.
+
+
+## P2.7b — isolated immutable rollback rehearsal
+
+The checkout-only script `scripts/rehearse_public_rollback.py --target <64-character SHA256>`
+takes the nonblocking global lock, reads the installed config and verifies the
+active public GeoIP/module plus two distinct existing public GeoIP releases.
+It validates their DAT structure, required tags, report and manifest counts,
+payload size and SHA256. Use only a known MaxMind-only historical public
+release; selecting a digest does not prove its license or origin. It creates a
+new root-only workspace under /root, copies only those two immutable releases,
+the active module and flat endpoints, switches the copy to the chosen older
+release, then returns to the starting release. It verifies source bytes and
+module are unchanged, records both elapsed times, and leaves the isolated
+workspace for inspection. No production switch command, installer change,
+provider download or builder invocation. Do not copy the candidate into the
+public tree. Run under a transient systemd unit with PrivateNetwork=yes for
+host acceptance. The global lock is acquired by the script, not the caller.
+
+Each switch stages all replacement and recovery files, replaces legacy
+endpoints, commits latest.json last, and verifies output. Caught exceptions
+(including KeyboardInterrupt) restore already-replaced endpoints. A failed
+restoration leaves the staging directory intact. Tests inject failures before
+each of the five replacements and at post-validation. This is not a durable
+crash-recovery mechanism: SIGKILL/power loss can leave a partial flat switch.
+The next stage must introduce persistent intent, recovery, coordination with
+daily writers, and retention pins before any live switching. No assertion
+that these elapsed times satisfy P2.8, and no client propagation measurement.
