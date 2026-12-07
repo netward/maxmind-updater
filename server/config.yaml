@@ -76,6 +76,7 @@ candidate_build:
   enabled: false
   allow_unverified_bgp: false
   rpki_mode: "off"
+  # Opt-in: routinator_snapshot for sequential managed refresh / offline DAT.
   rpki_source: file
   rpki_max_age_hours: 24
 
@@ -93,7 +94,7 @@ provider_maintenance:
   min_age_hours: 48
   candidate_cache: true
 
-# Optional live Routinator health gate; existing deployments remain unchanged.
+# Optional Routinator health gate; required for managed private snapshots.
 rpki_health:
   enabled: false
   max_rejected_percent: 5
