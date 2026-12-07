@@ -13,7 +13,7 @@ class StagedSystemdTests(unittest.TestCase):
                 self.assertIn("Type=oneshot", unit)
                 self.assertIn("Environment=MMU_GEODB_MODE=maxmind", unit)
                 self.assertIn("EnvironmentFile=-/opt/maxmind-updater/geodb-stage.env", unit)
-                self.assertIn(f"staged_publication.py {action} --mode \u0024{MMU_GEODB_MODE}", unit)
+                self.assertIn(f"staged_publication.py {action} --mode ${{MMU_GEODB_MODE}}", unit)
                 self.assertIn(f"TimeoutStartSec={timeout}", unit)
                 self.assertIn("UMask=0077", unit)
                 for forbidden in ("[Install]", "OnSuccess=", "Wants=", "Requires=", "OnCalendar="):
