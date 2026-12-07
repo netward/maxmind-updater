@@ -16,6 +16,8 @@ import os
 import re
 import stat
 import sqlite3
+import shutil
+import zipfile
 import subprocess
 import tempfile
 import uuid
@@ -32,7 +34,7 @@ GEN = re.compile(r"generation-[0-9a-f]{32}")
 FILES = {"vrps.json": 256 * 1024**2, "status-before.json": 16 * 1024**2,
          "status.json": 16 * 1024**2, "health.json": 128 * 1024,
          "vrps.sqlite3": 512 * 1024**2}
-ERRORS = (ValueError, KeyError, TypeError, OSError, ProviderError, subprocess.SubprocessError, sqlite3.Error)
+ERRORS = (ValueError, KeyError, TypeError, OSError, ProviderError, subprocess.SubprocessError, sqlite3.Error, zipfile.BadZipFile)
 
 
 def network_cycle(raw):
@@ -99,7 +101,7 @@ def lock(directory, shared=False):
 def record(path, limit):
     path = regular(path)
     st = path.lstat()
-    if st.st_uid != os.geteuid() or st.st_mode & 0o077 or not 0 < st.st_size <= limit:
+    if st.st_uid != os.geteuid() or st.st_nlink != 1 or st.st_mode & 0o077 or not 0 < st.st_size <= limit:
         raise ValueError(f"Unsafe snapshot payload: {path.name}")
     return {"size": st.st_size, "sha256": checksum(path)}
 
@@ -135,21 +137,33 @@ def download_vrps(path):
 def current(directory, config, *, require_fresh=True, now=None):
     """Caller holds a shared/exclusive snapshot lock. Verify all stored bytes."""
     now = now or datetime.now(timezone.utc)
-    options, age = policy(config)
     pointer = directory / "current.json"
     if not pointer.exists() and not pointer.is_symlink():
         return None
     record(pointer, 128 * 1024)
     ptr = read_json(pointer)
     name = ptr["generation"]
-    if ptr.get("schema_version") != 2 or not isinstance(name, str) or not GEN.fullmatch(name):
+    if (ptr.get("schema_version") != 2 or not isinstance(name, str) or not GEN.fullmatch(name)
+            or not isinstance(ptr.get("manifest_sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", ptr["manifest_sha256"])):
         raise ValueError("Invalid RPKI snapshot pointer")
+    return verify_generation(directory, config, name, expected_digest=ptr["manifest_sha256"],
+                             require_fresh=require_fresh, now=now)
+
+
+def verify_generation(directory, config, name, *, expected_digest=None, require_fresh=True, now=None):
+    """Verify one named immutable generation under the snapshot lock."""
+    now = now or datetime.now(timezone.utc)
+    options, age = policy(config)
+    if not isinstance(name, str) or not GEN.fullmatch(name):
+        raise ValueError("Invalid RPKI generation name")
     path = directory / name
     if path.is_symlink() or not path.is_dir():
         raise ValueError("Missing or unsafe RPKI generation")
     private_dir(path)
     manifest_path = path / "manifest.json"
-    if record(manifest_path, 128 * 1024)["sha256"] != ptr["manifest_sha256"]:
+    manifest_digest = record(manifest_path, 128 * 1024)["sha256"]
+    if expected_digest is not None and manifest_digest != expected_digest:
         raise ValueError("RPKI snapshot manifest checksum mismatch")
     meta = read_json(manifest_path)
     if (meta.get("schema_version") != 2 or meta.get("generation") != name
@@ -299,18 +313,99 @@ def capture(root, config, *, session=None):
             return meta
 
 
+def prune(root, config, *, dry_run=True, keep_last=3, min_age_hours=48, protect=(), now=None):
+    """Explicit private maintenance only; caller holds global updater lock.
+
+    Verify every generation before deletion. Preserve current, newest,
+    prepared archive provenance and caller-supplied evidence pins.
+    Never touch incomplete staging dirs or the Routinator cache.
+    """
+    from staged_publication import ARCHIVE, open_archive
+    if type(keep_last) is not int or not 2 <= keep_last <= 100:
+        raise ValueError("keep_last must be 2..100")
+    if type(min_age_hours) is not int or min_age_hours < 48:
+        raise ValueError("min_age_hours must be at least 48")
+    now = now or datetime.now(timezone.utc)
+    directory = store(root)
+    with lock(directory):
+        active = current(directory, config, require_fresh=False, now=now)
+        if active is None:
+            raise ValueError("Cannot prune without a current RPKI snapshot")
+        active_path, active_meta, index, _ = active
+        index.close()
+        records = {active_path.name: active_meta}
+        for path in sorted(directory.iterdir()):
+            if path.name in (".snapshot.lock", "current.json"):
+                continue
+            if not GEN.fullmatch(path.name):
+                raise ValueError(f"Unknown or incomplete snapshot entry: {path.name}")
+            if path.name == active_path.name:
+                continue
+            _, meta, index, _ = verify_generation(directory, config, path.name,
+                                                  require_fresh=False, now=now)
+            index.close()
+            records[path.name] = meta
+        protected = {active_path.name}
+        for name in protect:
+            if name not in records:
+                raise ValueError("Explicit protected RPKI generation missing")
+            protected.add(name)
+        archive = Path(root) / ARCHIVE
+        if archive.exists() or archive.is_symlink():
+            record(archive, 2 * 512 * 1024**2 + 5 * 1024**2)
+            with open_archive(archive) as (_, meta):
+                if "rpki_snapshot" in meta:
+                    saved = meta["rpki_snapshot"]
+                    name = saved["generation"]
+                    if records.get(name) != saved:
+                        raise ValueError("Prepared RPKI snapshot missing or mismatched")
+                    protected.add(name)
+                elif (meta["prepared_mode"] == "candidate"
+                      and config.get("candidate_build", {}).get("rpki_source") == "routinator_snapshot"):
+                    raise ValueError("Prepared candidate has no snapshot provenance")
+        ordered = sorted(records, key=lambda n: (rh.stamp(records[n]["captured_at"]), n),
+                         reverse=True)
+        protected.update(ordered[:keep_last])
+        targets = [n for n in ordered if n not in protected and
+                   now - rh.stamp(records[n]["captured_at"]) >= timedelta(hours=min_age_hours)
+                   and now > rh.stamp(records[n]["expires_at"])]
+        result = {"dry_run": dry_run, "current": active_path.name,
+                  "protected": sorted(protected), "targets": targets,
+                  "payload_bytes": sum(item["size"] for n in targets
+                                       for item in records[n]["files"].values())}
+        if not dry_run:
+            for name in targets:
+                # A crash during recursive deletion leaves an incomplete
+                # generation; the next prune fails closed, not the current pointer.
+                shutil.rmtree(directory / name)
+                fsync_dir(directory)
+        return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("capture", "inspect"))
+    parser.add_argument("action", choices=("capture", "inspect", "prune"))
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--apply", action="store_true", help="Delete eligible snapshots (prune only)")
+    parser.add_argument("--keep-last", type=int, default=3)
+    parser.add_argument("--min-age-hours", type=int, default=48)
+    parser.add_argument("--protect-generation", action="append", default=[])
     args = parser.parse_args()
+    if args.action != "prune" and (args.apply or args.protect_generation or args.keep_last != 3 or args.min_age_hours != 48):
+        parser.error("Retention options require prune")
     try:
         config = yaml.safe_load(args.config.read_text())
         if args.action == "capture":
             with LOCK.open("a") as handle:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 print(json.dumps(capture(args.root, config), indent=2))
+        elif args.action == "prune":
+            with LOCK.open("a") as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                print(json.dumps(prune(args.root, config, dry_run=not args.apply,
+                                       keep_last=args.keep_last, min_age_hours=args.min_age_hours,
+                                       protect=args.protect_generation), indent=2))
         else:
             with leased_snapshot(args.root, config) as (_, meta, _, health):
                 print(json.dumps({"manifest": meta, "health": health}, indent=2))
