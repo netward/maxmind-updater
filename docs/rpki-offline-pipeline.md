@@ -300,3 +300,51 @@ activate the old archive with the new Python sources. After the tuned
 capture, verify the new snapshot and perform a fresh offline prepare
 and activation/fallback if the provider data remains fresh. RPKI
 retention is still pending; two snapshots used 221 MiB.
+
+### P2.6f.5f.1 real optimized capture (2026-12-07, ed679f2)
+
+272 host tests passed in 15.316s. One thread, normal systemd weights,
+same timeouts: readiness 629s (previous 1464s), snapshot total 674s,
+controller maximum RSS 39252 KiB, exit 0. Unit peak memory 1582747648 B,
+swap peak 175505408 B, CPU 239358550000 ns, I/O read 5259800576 B,
+write 549859328 B. Six HTTP 503 heartbeat lines, 74 unsuccessful
+polls, 75 total. 116 RRDP repositories (9 failures), 9 rsync (7
+failures). Two RRDP TCP connection failures ~30s each and four rsync
+daemon connection failures ~10s each; same counts before and after.
+Other failures were DNS, connection refused, no route, TLS or
+dubious host. These do not establish the entire critical path;
+cache changes and lower write volume confound the weight comparison.
+Do not shorten timeouts or exclude repositories without evidence.
+The semantic VRP digest changed; new DAT preparation is required.
+The console manifest shows prior counts, not new counts; inspect
+the current snapshot health to determine the new totals.
+Next: optional controlled two-thread comparison with identical
+strictness, timeouts, cache path and weights; restore one thread if
+memory pressure or validation regressions worsen.
+
+### P2.6f.5g explicit RPKI retention
+
+```bash
+python3 server/providers/rpki_snapshot.py prune --root "$SNAP_ROOT" --config "$TEST_BASE/config.yaml"
+```
+
+Dry-run by default; add --apply only after reviewing targets. Default
+keep three newest generations plus the current generation, the prepared
+archive's referenced generation, and any --protect-generation NAME
+arguments (repeatable for archived evidence). Only expired snapshots
+at least 48 hours old can be deleted. Options --keep-last (2..100)
+and --min-age-hours (>=48) are explicit. Both global updater lock
+and exclusive snapshot lock are held by the CLI. All generations are
+verified using stored health and payload digests before deletion;
+expired generations may be inspected for retention but not used for
+candidate validation. Corrupt/missing references, unexpected entries,
+symlinks, hard-linked payloads and active read leases reject cleanup.
+No automatic retention or staging recovery is enabled. Incomplete
+.capture-* or .pointer-* directories (including interruption residue)
+block retention pending manual audit. A partial deletion can leave an
+incomplete old generation; subsequent prune fails closed. This does
+not change current.json or touch the validator cache or public DAT.
+A prepared archive is checked for layout and matching snapshot
+manifest, not for successful activation with current source fingerprints.
+Archive evidence outside the snapshot root is not discovered
+automatically; preserve its generation explicitly if needed.
