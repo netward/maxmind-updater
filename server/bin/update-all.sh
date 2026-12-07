@@ -13,6 +13,11 @@ set -a
 source /opt/maxmind-updater/.env
 set +a
 
+case "${MMU_GEODB_SEPARATE_STAGE:-false}" in
+  true|false) ;;
+  *) echo 'MMU_GEODB_SEPARATE_STAGE must be true or false' >&2; exit 2 ;;
+esac
+
 python3 ./disk_guard.py
 ./downloader.py
 ./verify.py
@@ -24,4 +29,8 @@ python3 ./build_cache.py
 ./release_retention.py --lock-held
 
 # Optional private experiment; normal publication is already complete.
-python3 ./providers/managed_candidate.py --lock-held
+if [[ "${MMU_GEODB_SEPARATE_STAGE:-false}" == false ]]; then
+  python3 ./providers/managed_candidate.py --lock-held
+else
+  echo 'Private candidate stage delegated to manual staged services'
+fi
