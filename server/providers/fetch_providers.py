@@ -30,6 +30,13 @@ class ProviderError(ValueError):
     pass
 
 
+class ProviderUnavailable(ProviderError):
+    """Transient provider transport failure; never a local integrity failure."""
+
+
+TRANSIENT_CURL = frozenset((5, 6, 7, 18, 28, 52, 55, 56))
+
+
 def fetch(url, token_name, destination, limit, follow=False):
     """Keep token out of argv, subprocess environment, and error messages."""
     token = os.environ.get(token_name, "")
@@ -69,7 +76,9 @@ def fetch(url, token_name, destination, limit, follow=False):
                                 timeout=310 if follow else 40)
     except InterruptedError:
         raise
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
+        raise ProviderUnavailable("Provider request could not complete") from None
+    except OSError:
         raise ProviderError("Provider request could not complete") from None
     finally:
         stop.set()
@@ -78,7 +87,10 @@ def fetch(url, token_name, destination, limit, follow=False):
     status = result.stdout.decode("ascii", errors="ignore")
     if result.returncode or status != "200":
         status = status if re.fullmatch(r"[0-9]{3}", status) else "unknown"
-        raise ProviderError(f"Provider request failed: HTTP {status}, curl exit {result.returncode}")
+        transient = (result.returncode in TRANSIENT_CURL or
+                     (result.returncode == 22 and (status == "429" or status.startswith("5"))))
+        error = ProviderUnavailable if transient else ProviderError
+        raise error(f"Provider request failed: HTTP {status}, curl exit {result.returncode}")
     if not destination.is_file() or not 0 < destination.stat().st_size <= limit:
         raise ProviderError("Invalid provider response size")
 
