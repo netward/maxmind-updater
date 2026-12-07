@@ -14,7 +14,7 @@ import sqlite3
 import subprocess
 import tempfile
 import uuid
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 
 import yaml
 import fetch_bgp
@@ -30,6 +30,7 @@ FILES.update({f"{s}-v{f}.sqlite3": (s, f)
 GENERATION = re.compile(r"generation-[0-9a-f]{32}")
 HEX = re.compile(r"[0-9a-f]{64}")
 MIN_FREE = 4 * 1024**3
+LOCK = Path("/run/lock/maxmind-updater.lock")
 
 
 def settings(config):
@@ -392,9 +393,19 @@ def refresh(root, config):
             # cleanup failure without misrepresenting an already committed sync.
             try:
                 retention(directory, config, dry_run=False)
+            except InterruptedError:
+                raise
             except (ValueError, KeyError, TypeError, OSError) as exc:
                 print(f"Provider retention failed: {type(exc).__name__}", flush=True)
             return directory / name
+
+
+@contextmanager
+def updater_lock():
+    """Acquire the global lock before any provider generation lock."""
+    with LOCK.open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
 
 
 def main():
@@ -408,27 +419,28 @@ def main():
     action.add_argument("--prune-dry-run", action="store_true")
     args = parser.parse_args()
     try:
-        config = yaml.safe_load(args.config.read_text(encoding="utf-8"))
-        enabled, allow, age = settings(config)
-        if args.status:
-            directory = store(args.root)
-            with generation_lock(directory, shared=True):
-                path, manifest = current_generation(directory)
-                health_path = directory / "health.json"
-                health = read_json(health_path) if health_path.exists() else None
-                print(json.dumps({"generation": str(path) if path else None, "manifest": manifest,
-                                  "freshness_errors": freshness(manifest, config) if manifest else ["no generation"],
-                                  "last_attempt": health}, indent=2))
-        elif args.prune or args.prune_dry_run:
-            directory = store(args.root)
-            with generation_lock(directory):
-                targets = retention(directory, config, dry_run=args.prune_dry_run)
-                print(f"Provider retention targets: {len(targets)}")
-        elif args.plan:
-            with tempfile.TemporaryDirectory(prefix=".plan-", dir=store(args.root)) as temp:
-                print(json.dumps(discover(Path(temp), age), indent=2))
-        else:
-            refresh(args.root, config)
+        with (nullcontext() if args.status else updater_lock()):
+            config = yaml.safe_load(args.config.read_text(encoding="utf-8"))
+            enabled, allow, age = settings(config)
+            if args.status:
+                directory = store(args.root)
+                with generation_lock(directory, shared=True):
+                    path, manifest = current_generation(directory)
+                    health_path = directory / "health.json"
+                    health = read_json(health_path) if health_path.exists() else None
+                    print(json.dumps({"generation": str(path) if path else None, "manifest": manifest,
+                                      "freshness_errors": freshness(manifest, config) if manifest else ["no generation"],
+                                      "last_attempt": health}, indent=2))
+            elif args.prune or args.prune_dry_run:
+                directory = store(args.root)
+                with generation_lock(directory):
+                    targets = retention(directory, config, dry_run=args.prune_dry_run)
+                    print(f"Provider retention targets: {len(targets)}")
+            elif args.plan:
+                with tempfile.TemporaryDirectory(prefix=".plan-", dir=store(args.root)) as temp:
+                    print(json.dumps(discover(Path(temp), age), indent=2))
+            else:
+                refresh(args.root, config)
     except (ValueError, KeyError, TypeError, OSError, sqlite3.Error, subprocess.SubprocessError) as exc:
         raise SystemExit(f"Provider sync rejected: {exc}") from exc
 

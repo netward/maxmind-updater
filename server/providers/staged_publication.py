@@ -277,6 +277,8 @@ def prepare(base, root, config, mode, builder=None):
                                       NAMES["candidate"]: dat,
                                       "candidate-report.json": bundle / "candidate-report.json"},
                                       {"generation": generation, "rpki_health": health, **extra})
+            except InterruptedError:
+                raise
             except ERRORS as exc:
                 if mode != "auto" or saving:
                     raise
@@ -408,6 +410,8 @@ def activate(base, root, config, mode):
                     with candidate_lease(root, config, meta, stage, baseline, dat):
                         committing = True
                         return commit(dat, "candidate")
+                except InterruptedError:
+                    raise
                 except ERRORS as exc:
                     if mode != "auto" or committing:
                         raise

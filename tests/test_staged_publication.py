@@ -76,6 +76,24 @@ class StagedTests(unittest.TestCase):
             self.assertEqual((self.root / sp.ARCHIVE).read_bytes(), previous)
             self.assertEqual(sp.prepare(self.root, self.root, CONFIG, "auto", self.builder)["prepared_mode"], "maxmind")
 
+    def test_cancelled_auto_prepare_does_not_build_baseline(self):
+        self.prepare_base()
+        before = (self.root / sp.ARCHIVE).read_bytes()
+        with patch.object(sp, "require_candidate", side_effect=InterruptedError("cancelled")), \
+             patch.object(sp.pp, "baseline_build") as build:
+            with self.assertRaises(InterruptedError):
+                sp.prepare(self.root, self.root, CONFIG, "auto", self.builder)
+            build.assert_not_called()
+        self.assertEqual((self.root / sp.ARCHIVE).read_bytes(), before)
+
+    def test_cancelled_auto_activation_does_not_publish_baseline(self):
+        self.candidate_archive()
+        with patch.object(sp, "candidate_lease", side_effect=InterruptedError("cancelled")), \
+             patch.object(sp.pp, "select_and_publish") as publish:
+            with self.assertRaises(InterruptedError):
+                sp.activate(self.root, self.root, CONFIG, "auto")
+            publish.assert_not_called()
+
     def test_candidate_preparation_saves_both_verified_files(self):
         bundle = self.root / "bundle"
         bundle.mkdir()
