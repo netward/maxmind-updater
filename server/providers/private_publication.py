@@ -224,17 +224,21 @@ def run(base, root, config, mode, builder=BUILDER):
     before = snapshot_hashes(base)
     builder_hash = sha256(builder)
 
-    def commit(dat, stage):
+    def commit(dat, stage, actual_mode):
         if snapshot_hashes(base) != before or sha256(builder) != builder_hash:
             raise ValueError("Publication inputs changed during preparation")
         manifest = select_and_publish(dat, config, channel, stage)
+        from private_retention import pin_baseline, maintain
+        if actual_mode == "maxmind":
+            pin_baseline(root, manifest["sha256"])
+        maintain(root, config, candidates=False)
         print(f"Private {mode} release selected: {manifest['sha256']}", flush=True)
         return manifest
 
     with tempfile.TemporaryDirectory(prefix=".publication-", dir=root) as tmp:
         stage = Path(tmp)
         if mode == "maxmind":
-            return commit(baseline_build(base, config, builder, stage), stage)
+            return commit(baseline_build(base, config, builder, stage), stage, "maxmind")
         committing = False
         try:
             candidate_gate(config)
@@ -247,7 +251,7 @@ def run(base, root, config, mode, builder=BUILDER):
                     raise ValueError("Missing synchronized generation")
                 dat = verify_candidate(bundle, base, config, builder, root / "vrps.json", generation)
                 committing = True
-                return commit(dat, stage)
+                return commit(dat, stage, "candidate")
         except (ValueError, KeyError, TypeError, OSError, ReleaseError,
                 sqlite3.Error, subprocess.SubprocessError) as exc:
             if mode != "auto" or committing:
@@ -256,7 +260,7 @@ def run(base, root, config, mode, builder=BUILDER):
             # publication after a partial commit or mask unexpected exceptions.
             print(f"Private candidate preparation failed ({type(exc).__name__}); "
                   "falling back to independent MaxMind", flush=True)
-            result = commit(baseline_build(base, config, builder, stage), stage)
+            result = commit(baseline_build(base, config, builder, stage), stage, "maxmind")
             print(f"Private fallback selected: {result['sha256']}", flush=True)
             return result
 
