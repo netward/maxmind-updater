@@ -1,4 +1,6 @@
 from pathlib import Path
+import fcntl
+import tempfile
 import subprocess
 import unittest
 
@@ -45,6 +47,32 @@ class StagedSystemdTests(unittest.TestCase):
         for forbidden in ("systemctl enable", "systemctl start", "daemon-reload",
                           "install-server.sh", "rpki_pipeline.py"):
             self.assertNotIn(forbidden, script)
+
+    def test_server_installer_refuses_busy_global_lock(self):
+        # Run the actual installer preflight only, without apt or file writes.
+        source = (ROOT / "deploy/install-server.sh").read_text()
+        preflight = source.split("if ! command -v apt-get", 1)[0]
+        self.assertIn("flock -n 9", preflight)
+        preflight = preflight.replace("if (( EUID != 0 )); then", "if false; then")
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / "update.lock"
+            script = Path(tmp) / "preflight.sh"
+            preflight = preflight.replace(
+                'SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"',
+                f'SCRIPT_DIR="{ROOT / "deploy"}"')
+            preflight = preflight.replace("/run/lock/maxmind-updater.lock", str(lock))
+            script.write_text(preflight + '\\necho preflight-complete\\n'.replace('\\\\n', '\\n'))
+            with lock.open("a") as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                result = subprocess.run(["bash", str(script)], capture_output=True,
+                                        text=True, timeout=10)
+                self.assertEqual(result.returncode, 75, result.stderr)
+                self.assertIn("installation refused", result.stderr)
+                self.assertNotIn("preflight-complete", result.stdout)
+            result = subprocess.run(["bash", str(script)], capture_output=True,
+                                    text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("preflight-complete", result.stdout)
 
     def test_inline_stage_default_is_preserved(self):
         script = (ROOT / "server/bin/update-all.sh").read_text()
