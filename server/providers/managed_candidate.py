@@ -17,6 +17,7 @@ import shutil
 from fetch_providers import private_dir
 from sync_providers import leased_evidence, maintenance_settings, settings as sync_settings, FILES, regular, read_json, write_json, fsync_dir
 from rpki_guard import load_vrps, refresh_local
+from routinator_health import settings as health_settings
 
 
 def settings(config):
@@ -90,9 +91,12 @@ def execute_with_evidence(base, root, config, policy, evidence, allow):
     vrps = None
     if mode != "off":
         age = options.get("rpki_max_age_hours", 24)
+        health = health_settings(config)
         if options.get("rpki_source", "file") == "routinator_http":
-            vrps = refresh_local(root, age)
+            vrps = refresh_local(root, age, health=health if health["enabled"] else None)
         else:
+            if health["enabled"]:
+                raise ValueError("Routinator health gate requires rpki_source: routinator_http")
             vrps = load_vrps(root / "vrps.json", age)
     cache = maintenance_settings(config)["candidate_cache"]
     key = fingerprint(base, config, policy, evidence, builder, vrps) if cache else None

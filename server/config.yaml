@@ -92,3 +92,9 @@ provider_maintenance:
   keep_last: 3
   min_age_hours: 48
   candidate_cache: true
+
+# Optional live Routinator health gate; existing deployments remain unchanged.
+rpki_health:
+  enabled: false
+  max_rejected_percent: 5
+  max_drop_percent: 10

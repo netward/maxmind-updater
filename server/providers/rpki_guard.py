@@ -15,11 +15,13 @@ from collections import defaultdict
 
 class VRPs:
     def __init__(self, rows, generated, digest):
+        self.row_counts = {4: 0, 6: 0}
         self.generated = generated
         self.digest = digest
         self.tables = {4: defaultdict(dict), 6: defaultdict(dict)}
         for row in rows:
             net = ipaddress.ip_network(row["prefix"], strict=True)
+            self.row_counts[net.version] += 1
             raw = row["asn"]
             if isinstance(raw, str) and re.fullmatch(r"AS[0-9]+", raw):
                 raw = int(raw[2:])
@@ -75,7 +77,7 @@ def load_vrps(path, max_age_hours=24, now=None):
 
 
 
-def refresh_local(root, max_age_hours=24):
+def refresh_local(root, max_age_hours=24, health=None):
     """Fetch a trusted already-running loopback RP, without proxies or redirects."""
     import os
     import subprocess
@@ -87,12 +89,18 @@ def refresh_local(root, max_age_hours=24):
         raise ValueError("Unsafe VRP destination")
     with tempfile.TemporaryDirectory(prefix=".vrps-", dir=root) as tmp:
         stage = Path(tmp) / "vrps.json"
+        if health is not None:
+            from routinator_health import fetch_status, check_status, previous_counts, check_export, save_accepted
+            before = check_status(fetch_status(Path(tmp)), health, max_age_hours, previous_counts(root))
         subprocess.run(["curl", "--disable", "--noproxy", "*", "--proto", "=http",
                         "--fail", "--silent", "--show-error", "--connect-timeout", "5",
                         "--max-time", "120", "--max-filesize", str(256 * 1024**2),
                         "--output", str(stage), "http://127.0.0.1:8323/json"],
                        check=True, timeout=130, env={"PATH": os.defpath})
         result = load_vrps(stage, max_age_hours)
+        if health is not None:
+            after = check_status(fetch_status(Path(tmp)), health, max_age_hours, previous_counts(root))
+            check_export(before, after, result)
         stage.chmod(0o600)
         with stage.open("rb") as handle:
             os.fsync(handle.fileno())
@@ -102,5 +110,7 @@ def refresh_local(root, max_age_hours=24):
             os.fsync(fd)
         finally:
             os.close(fd)
+    if health is not None:
+        save_accepted(root, after, result.digest)
     print("Routinator VRP export refreshed", flush=True)
     return result
