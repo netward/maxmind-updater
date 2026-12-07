@@ -148,6 +148,30 @@ class ManagementEntrypointTests(unittest.TestCase):
                     (self.dest / 'geobase').rmdir()
                 (self.dest / '.env').unlink()
 
+    def test_remove_private_cycle_lifecycle(self):
+        self.dest.mkdir()
+        (self.dest / "bin").mkdir()
+        (self.dest / "providers").mkdir()
+        wrapper = self.dest / "bin/private-cycle.sh"
+        coordinator = self.dest / "providers/private_cycle.py"
+        for path in (wrapper, coordinator):
+            path.write_text("program")
+        for suffix in (".service", ".timer"):
+            (self.units / ("mmu-private-cycle" + suffix)).write_text("unit")
+        private = self.dest / "private-evidence"
+        private.mkdir()
+        (private / "cycle-state.json").write_text("preserved")
+        result = self.invoke("server", "remove")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(wrapper.exists())
+        self.assertFalse(coordinator.exists())
+        for suffix in (".service", ".timer"):
+            self.assertFalse((self.units / ("mmu-private-cycle" + suffix)).exists())
+        self.assertEqual((private / "cycle-state.json").read_text(), "preserved")
+        commands = self.systemctl_log.read_text()
+        self.assertIn("disable --now mmu-private-cycle.timer", commands)
+        self.assertIn("stop mmu-private-cycle.service", commands)
+
     def test_purge_removes_full_role_directory(self):
         for role in ('server', 'client'):
             with self.subTest(role=role):
