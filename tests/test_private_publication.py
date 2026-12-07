@@ -105,6 +105,45 @@ class PublicationTests(unittest.TestCase):
                 self.assertEqual(result["sha256"], pp.sha256(source))
                 managed.assert_not_called()
 
+    def test_auto_fallback_before_publication_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            builder = root / "builder"
+            builder.write_text("test")
+            builder.chmod(0o700)
+            source = dat(root / "base.dat", ["8.8.8.0/24"])
+            with patch.object(pp, "BUILDER", builder), \
+                 patch.object(pp, "snapshot_hashes", return_value={"csv": "same"}), \
+                 patch.object(pp, "candidate_gate"), \
+                 patch.object(pp, "baseline_build", return_value=source) as baseline, \
+                 patch.object(pp, "prepared_candidate", side_effect=ValueError("provider unavailable")):
+                result = pp.run(root, root / "private", CONFIG, "auto", builder)
+                self.assertEqual(result["sha256"], pp.sha256(source))
+                baseline.assert_called_once()
+                with self.assertRaisesRegex(ValueError, "provider unavailable"):
+                    pp.run(root, root / "private", CONFIG, "candidate", builder)
+                baseline.assert_called_once()
+
+    def test_auto_does_not_mask_publication_failure(self):
+        from contextlib import nullcontext
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            builder = root / "builder"
+            builder.write_text("test")
+            builder.chmod(0o700)
+            source = dat(root / "base.dat", ["8.8.8.0/24"])
+            with patch.object(pp, "BUILDER", builder), \
+                 patch.object(pp, "snapshot_hashes", return_value={"csv": "same"}), \
+                 patch.object(pp, "candidate_gate"), \
+                 patch.object(pp, "prepared_candidate", return_value=nullcontext(root)), \
+                 patch.object(pp, "current_generation", return_value=(root, {})), \
+                 patch.object(pp, "verify_candidate", return_value=source), \
+                 patch.object(pp, "select_and_publish", side_effect=OSError("disk write failed")), \
+                 patch.object(pp, "baseline_build") as baseline:
+                with self.assertRaisesRegex(OSError, "disk write failed"):
+                    pp.run(root, root / "private", CONFIG, "auto", builder)
+                baseline.assert_not_called()
+
     def test_candidate_gate_requires_rpki_and_sync(self):
         for config in ({}, {"candidate_build": {"enabled": True}},
                        {"candidate_build": {"enabled": True, "rpki_mode": "off"},

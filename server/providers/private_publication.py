@@ -152,13 +152,14 @@ def validate_previous_coverage(previous, dat, config):
     limit = Decimal(str(config.get("build", {}).get("max_group_drop_percent", 85)))
     if not limit.is_finite() or not 0 <= limit <= 100:
         raise ValueError("Invalid max_group_drop_percent")
+    numerator, denominator = limit.as_integer_ratio()
     old, new = read_dat(previous), read_dat(dat)
     for tag in config["groups"]:
         if tag not in old or tag not in new:
             raise ValueError(f"Missing group in coverage regression check: {tag}")
         for family in (4, 6):
             before, after = count(old[tag][family]), count(new[tag][family])
-            if before and (before - after) * 100 > before * limit:
+            if before and (before - after) * 100 * denominator > before * numerator:
                 raise ValueError(f"ASN group {tag} IPv{family} address coverage shrank "
                                  f"from {before} to {after} (limit: {limit}% drop)")
 
@@ -217,7 +218,7 @@ def run(base, root, config, mode, builder=BUILDER):
     if not builder.is_file() or not os.access(builder, os.X_OK):
         raise ValueError("Missing executable GeoIP builder")
     configured_groups(config)
-    if mode not in ("maxmind", "candidate"):
+    if mode not in ("maxmind", "candidate", "auto"):
         raise ValueError("Invalid publication mode")
     channel = private_dir(root / "publication")
     before = snapshot_hashes(base)
@@ -234,23 +235,37 @@ def run(base, root, config, mode, builder=BUILDER):
         stage = Path(tmp)
         if mode == "maxmind":
             return commit(baseline_build(base, config, builder, stage), stage)
-        candidate_gate(config)
-        if builder != BUILDER.resolve():
-            raise ValueError("Candidate mode requires the managed GeoIP converter")
-        # Provider lease remains held through the private release commit.
-        with prepared_candidate(base, root, config) as bundle:
-            _, generation = current_generation(store(root))
-            if generation is None:
-                raise ValueError("Missing synchronized generation")
-            dat = verify_candidate(bundle, base, config, builder, root / "vrps.json", generation)
-            return commit(dat, stage)
+        committing = False
+        try:
+            candidate_gate(config)
+            if builder != BUILDER.resolve():
+                raise ValueError("Candidate mode requires the managed GeoIP converter")
+            # Provider lease remains held through the private release commit.
+            with prepared_candidate(base, root, config) as bundle:
+                _, generation = current_generation(store(root))
+                if generation is None:
+                    raise ValueError("Missing synchronized generation")
+                dat = verify_candidate(bundle, base, config, builder, root / "vrps.json", generation)
+                committing = True
+                return commit(dat, stage)
+        except (ValueError, KeyError, TypeError, OSError, ReleaseError,
+                sqlite3.Error, subprocess.SubprocessError) as exc:
+            if mode != "auto" or committing:
+                raise
+            # Preparation failed before any publication write. Do not retry
+            # publication after a partial commit or mask unexpected exceptions.
+            print(f"Private candidate preparation failed ({type(exc).__name__}); "
+                  "falling back to independent MaxMind", flush=True)
+            result = commit(baseline_build(base, config, builder, stage), stage)
+            print(f"Private fallback selected: {result['sha256']}", flush=True)
+            return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", type=Path, default=Path("/opt/maxmind-updater"))
     parser.add_argument("--root", type=Path, default=Path("/root/mmu-private-candidates"))
-    parser.add_argument("--mode", choices=("maxmind", "candidate"), required=True)
+    parser.add_argument("--mode", choices=("maxmind", "candidate", "auto"), required=True)
     args = parser.parse_args()
     try:
         # Same lock as the normal updater, so MaxMind CSV cannot be refreshed

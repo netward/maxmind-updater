@@ -66,3 +66,14 @@ reject_invalid mode. Keep all artifacts private.
 Remaining: real-data RPKI test and trusted validator health monitoring,
 license review, production selection and automatic fallback policy,
 private artifact retention, client integration, full rollback PR testing.
+
+## Automatic fallback rehearsal
+
+The optional --mode auto first attempts candidate preparation. If a known
+validation, source, lock, or I/O error occurs before publication starts,
+it independently builds and selects the current MaxMind snapshot. It logs
+the fallback explicitly. Once publication is attempted, errors propagate
+rather than risking a second write after a partial commit. Strict candidate
+mode still fails without switching. The configured private address-count
+regression gate also applies to the fallback; severe regressions fail closed.
+No automatic production switch, no timer and no license approval are implied.
