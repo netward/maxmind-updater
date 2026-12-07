@@ -80,3 +80,64 @@ class StagedSystemdTests(unittest.TestCase):
         self.assertIn("python3 ./providers/managed_candidate.py --lock-held", script)
         self.assertLess(script.index("./generate_module.py"), script.index("then\n  python3 ./providers/managed_candidate.py"))
         self.assertIn("MMU_GEODB_MODE=maxmind", (ROOT / "server/geodb-stage.env.example").read_text())
+
+    def test_private_cycle_units_opt_in_and_bounded(self):
+        service = (ROOT / "deploy/systemd/mmu-private-cycle.service").read_text()
+        timer = (ROOT / "deploy/systemd/mmu-private-cycle.timer").read_text()
+        for value in ("Type=oneshot", "ExecStart=/opt/maxmind-updater/bin/private-cycle.sh",
+                      "TimeoutStartSec=120min", "TimeoutStopSec=90s", "UMask=0077",
+                      "StateDirectory=mmu-private-cycle", "StateDirectoryMode=0700",
+                      "After=network-online.target maxmind-updater.service"):
+            self.assertIn(value, service)
+        for value in ("[Install]", "OnSuccess=", "Requires=", "Conflicts="):
+            self.assertNotIn(value, service)
+        self.assertIn("OnCalendar=*-*-* 05:40:00 UTC", timer)
+        self.assertIn("Persistent=false", timer)
+        self.assertIn("Unit=mmu-private-cycle.service", timer)
+        self.assertIn("WantedBy=timers.target", timer)
+        install = (ROOT / "deploy/install-server.sh").read_text()
+        remove = (ROOT / "deploy/server.sh").read_text()
+        for name in ("mmu-private-cycle.service", "mmu-private-cycle.timer", "bin/private-cycle.sh"):
+            self.assertIn(name, install)
+            self.assertIn(name, remove)
+        self.assertIn("providers/private_cycle.py", remove)
+        self.assertNotIn("systemctl enable --now mmu-private-cycle", install)
+        self.assertIn("systemctl disable --now mmu-private-cycle.timer", remove)
+        self.assertIn("systemctl stop mmu-private-cycle.service", remove)
+
+    def test_private_cycle_wrapper_gates_and_environment(self):
+        script = ROOT / "server/bin/private-cycle.sh"
+        subprocess.run(["bash", "-n", str(script)], check=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            envfile = root / ".env"
+            fakebin = root / "bin"
+            fakebin.mkdir()
+            systemctl = fakebin / "systemctl"
+            systemctl.write_text('#!/bin/sh\n[ "$1" = "$TEST_TIMER_STATE" ]\n')
+            systemctl.chmod(0o755)
+            fake_python = fakebin / "python3"
+            fake_python.write_text('#!/bin/sh\n'
+                                   'test "$IPINFO_TOKEN" = dummy || exit 9\n'
+                                   'test "$TMPDIR" = /var/lib/mmu-private-cycle || exit 9\n'
+                                   'printf "%s\\n" "$@"\n')
+            fake_python.chmod(0o755)
+            body = script.read_text().replace("/opt/maxmind-updater", str(root))
+            body = body.replace("/usr/bin/python3", str(fake_python))
+            for separate, timer_state, expected in (
+                ("false", "none", 2), ("true", "is-active", 2),
+                ("true", "is-enabled", 2), ("true", "none", 0)
+            ):
+                with self.subTest(separate=separate, timer_state=timer_state):
+                    envfile.write_text(f"MMU_GEODB_SEPARATE_STAGE={separate}\nIPINFO_TOKEN=dummy\n")
+                    import os
+                    env = dict(os.environ, PATH=str(fakebin)+":"+os.environ["PATH"],
+                               TEST_TIMER_STATE=timer_state)
+                    result = subprocess.run(["bash", "-c", body], env=env,
+                                            capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, expected, result.stderr)
+                    if expected == 0:
+                        self.assertIn("--mode\nauto\n", result.stdout)
+                        self.assertIn("--root\n/root/mmu-private-candidates\n", result.stdout)
+                    else:
+                        self.assertEqual(result.stdout, "")
