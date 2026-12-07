@@ -108,12 +108,12 @@ def rehearsal(config, parent, target):
             activated = apply(local, store, fixture, "candidate", eligible=True)
             evidence.update(baseline_sha256=pin["sha256"], surrogate=fixture,
                             default_maxmind=True, strict_denial=True, activation=activated)
-            return activated
+            return dict(activated)
         fallback = apply(local, store, evidence["surrogate"], "auto", eligible=False)
         if fallback["to"] != digest or fallback["selected_mode"] != "maxmind" or fallback["fallback_reason"] != "fixture_ineligible":
             raise ValueError("Unexpected auto decision")
         evidence["fallback"] = fallback
-        return fallback
+        return dict(fallback)
     result = rb.rehearse(config, parent, target, switch=exercise)
     result["scope"] = "isolated-mode-policy"
     result["controller"] = evidence
