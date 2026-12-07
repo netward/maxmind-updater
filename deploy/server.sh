@@ -36,7 +36,7 @@ if [[ "$ROLE" == 'server' ]]; then
   PROGRAM_FILES=(
     'bin/update-all.sh' 'bin/sync-providers.sh' 'downloader.py' 'verify.py' 'extract.py'
     'generate_asn_groups.py' 'build_geoip_dat.py' 'geobase_release.py' 'maxmind_data.py' 'build_inputs.py' 'generate_module.py' 'release_retention.py' 'build_cache.py' 'disk_guard.py' '.env.example'
-    'providers/build_candidate.py' 'providers/managed_candidate.py' 'providers/sync_providers.py' 'providers/rpki_guard.py' 'providers/routinator_health.py' 'providers/private_publication.py' 'providers/private_retention.py'
+    'providers/build_candidate.py' 'providers/managed_candidate.py' 'providers/sync_providers.py' 'providers/rpki_guard.py' 'providers/routinator_health.py' 'providers/private_publication.py' 'providers/private_retention.py' 'providers/staged_publication.py'
     'providers/compare_providers.py' 'providers/reconcile_providers.py' 'providers/organization_policy.py'
     'providers/organization-policy.json' 'providers/fetch_providers.py' 'providers/fetch_bgp.py' 'providers/import_evidence.py'
   )
