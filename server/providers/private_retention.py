@@ -11,7 +11,9 @@ import shutil
 import stat
 import tempfile
 import time
+import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import yaml
 from fetch_providers import private_dir
 from geobase_release import sha256
@@ -187,11 +189,19 @@ def run(root, config, dry_run=True, *, candidates=True, releases=True, current=N
         # A standalone build may hold a run-local lock rather than updater lock.
         for path in plans:
             if path.parent == root:
-                lock = stack.enter_context((path / ".candidate.lock").open("rb"))
+                fd = os.open(path / ".candidate.lock", os.O_RDONLY | os.O_NOFOLLOW)
+                lock = stack.enter_context(os.fdopen(fd, "rb"))
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 candidate_record(path)
             else:
                 release_record(path)
+        checked = []
+        if candidates and c[0]:
+            checked.extend(plan_candidates(root, *c[1:], now, current))
+        if releases and r[0]:
+            checked.extend(plan_releases(root, *r[1:], now))
+        if checked != plans:
+            raise ValueError("Private retention plan changed while acquiring locks")
         for path in plans:
             print(f"Private retention {'would remove' if dry_run else 'removed'}: {path}", flush=True)
             if not dry_run:
