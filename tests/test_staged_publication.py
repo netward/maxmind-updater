@@ -2,6 +2,9 @@ from contextlib import closing, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import json
+import importlib.util
+import shutil
+from copy import deepcopy
 import ipaddress
 import sqlite3
 import sys
@@ -105,6 +108,38 @@ class StagedTests(unittest.TestCase):
             self.assertEqual(json.loads((self.root / "publication/latest.json").read_text()), result)
             fallback = sp.activate(self.root, self.root, CONFIG, "auto")
         self.assertEqual(fallback["sha256"], sp.pp.sha256(self.base))
+
+    def test_offline_acceptance_runner_switches_isolated_channel(self):
+        spec = importlib.util.spec_from_file_location(
+            "offline_acceptance", Path(__file__).resolve().parents[1] /
+            "scripts/test-offline-activation.py")
+        runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runner)
+        config = deepcopy(CONFIG)
+        config.setdefault("candidate_build", {})["rpki_source"] = "routinator_snapshot"
+        self.report.write_text(json.dumps({"rpki": {"vrp_sha256": "test"},
+                                          "coverage": {tag: {} for tag in config["groups"]}}))
+        self.candidate_archive()
+        root = self.root / "acceptance"
+        root.mkdir(mode=0o700)
+        shutil.copy2(self.root / sp.ARCHIVE, root / sp.ARCHIVE)
+        original = sp.candidate_lease
+
+        def lease(path, *args, **kwargs):
+            if path == root:
+                return nullcontext()
+            return original(path, *args, **kwargs)
+
+        with patch.object(runner.rl, "assert_idle"), \
+             patch.object(sp, "require_candidate"), \
+             patch.object(sp, "candidate_lease", side_effect=lease), \
+             patch.object(sp.pp, "baseline_build", side_effect=AssertionError("unexpected build")), \
+             patch.object(sp.rh, "fetch_status", side_effect=AssertionError("unexpected network")):
+            fallback = runner.run(self.root, root, config)
+        self.assertEqual(runner.verify_active(root, sp.pp.sha256(self.trial))["sha256"],
+                         sp.pp.sha256(self.trial))
+        self.assertEqual(runner.verify_active(fallback, sp.pp.sha256(self.base))["sha256"],
+                         sp.pp.sha256(self.base))
 
     def test_changed_or_expired_inputs_fail_even_in_auto(self):
         self.prepare_base()
