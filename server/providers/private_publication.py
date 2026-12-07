@@ -29,7 +29,7 @@ from geobase_release import inspect_dat, publish, sha256, ReleaseError
 from build_cache import output_snapshot
 from maxmind_data import country_source
 from managed_candidate import prepared_candidate, settings as candidate_settings
-from sync_providers import settings as sync_settings, regular, utc_timestamp
+from sync_providers import settings as sync_settings, regular, current_generation, store, freshness
 from rpki_guard import load_vrps
 
 BUILDER = Path("/usr/local/bin/geoip")
@@ -85,7 +85,7 @@ def candidate_gate(config):
         raise ValueError("Candidate selection requires managed synchronized evidence and active RPKI policy")
 
 
-def verify_candidate(bundle, base, config, builder, vrp_path, now=None):
+def verify_candidate(bundle, base, config, builder, vrp_path, generation, now=None):
     """Independently verify binary differences, provenance and current VRP digest."""
     now = now or datetime.now(timezone.utc)
     report_path = regular(bundle / "candidate-report.json")
@@ -104,6 +104,14 @@ def verify_candidate(bundle, base, config, builder, vrp_path, now=None):
             or report.get("rpki", {}).get("vrp_sha256") != vrps.digest
             or report.get("rpki", {}).get("generated") != vrps.generated):
         raise ValueError("Candidate provenance or RPKI mismatch")
+    if freshness(generation, config, now):
+        raise ValueError("Provider evidence expired during candidate preparation")
+    expected_sources = {}
+    for filename, record in generation["files"].items():
+        key = "ipinfo" if filename == "ipinfo.sqlite3" else filename.removesuffix(".sqlite3")
+        expected_sources[key] = {k: record[k] for k in ("source", "input_sha256", "checksum_matched")}
+    if report.get("sources") != expected_sources:
+        raise ValueError("Candidate evidence provenance mismatch")
     old_path, new_path = (regular(bundle / name) for name in
                           ("geoip-baseline.dat", "geoip-candidate.dat"))
     if (sha256(old_path) != report.get("baseline_sha256")
@@ -204,7 +212,10 @@ def run(base, root, config, mode, builder=BUILDER):
             raise ValueError("Candidate mode requires the managed GeoIP converter")
         # Provider lease remains held through the private release commit.
         with prepared_candidate(base, root, config) as bundle:
-            dat = verify_candidate(bundle, base, config, builder, root / "vrps.json")
+            _, generation = current_generation(store(root))
+            if generation is None:
+                raise ValueError("Missing synchronized generation")
+            dat = verify_candidate(bundle, base, config, builder, root / "vrps.json", generation)
             return commit(dat, stage)
 
 
