@@ -61,7 +61,7 @@ class StagedSystemdTests(unittest.TestCase):
                 'SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"',
                 f'SCRIPT_DIR="{ROOT / "deploy"}"')
             preflight = preflight.replace("/run/lock/maxmind-updater.lock", str(lock))
-            script.write_text(preflight + '\\necho preflight-complete\\n'.replace('\\\\n', '\\n'))
+            script.write_text(preflight + "\necho preflight-complete\n")
             with lock.open("a") as handle:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 result = subprocess.run(["bash", str(script)], capture_output=True,
