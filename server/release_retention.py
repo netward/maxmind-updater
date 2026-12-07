@@ -135,7 +135,7 @@ def protected_baseline(root):
         if not directory(parent):
             raise ValueError(f"Unsafe baseline release parent: {parent}")
         release = parent / digest
-        if not directory(release) or {p.name for p in release.iterdir()} != required:
+        if not present(release) or not directory(release) or {p.name for p in release.iterdir()} != required:
             raise ValueError(f"Missing or incomplete baseline release: {release}")
         for name, expected in hashes.items():
             path = release / name
