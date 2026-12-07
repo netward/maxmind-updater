@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import json
+from contextlib import contextmanager
 import zipfile
 import hashlib
 import sys
@@ -41,6 +42,63 @@ class SnapshotTests(unittest.TestCase):
         with patch.object(rs.rh, "fetch_status", return_value=self.raw), \
              patch.object(rs, "download_vrps", side_effect=self.download):
             return rs.capture(self.root, CONFIG)
+
+    def test_managed_capture_retries_changed_serial_before_import(self):
+        self.raw.update(rrdp={"https://example.net/notification.xml": {"status": 304}}, rsync={})
+        changed = dict(self.raw, serial=1)
+        running = False
+
+        @contextmanager
+        def session(stage):
+            nonlocal running
+            running = True
+            try:
+                yield rs.rh.stamp(self.raw["lastUpdateStart"])
+            finally:
+                running = False
+
+        real_build = rs.build_index
+        def build(*args):
+            self.assertFalse(running)
+            return real_build(*args)
+
+        with patch.object(rs.rh, "fetch_status", side_effect=[self.raw, changed, changed, changed]), \
+             patch.object(rs, "download_vrps", side_effect=self.download) as download, \
+             patch.object(rs, "build_index", side_effect=build) as index:
+            meta = rs.capture(self.root, CONFIG, session=session)
+        self.assertEqual(download.call_count, 2)
+        self.assertEqual(index.call_count, 1)
+        with rs.leased_snapshot(self.root, CONFIG) as (path, current, _, health):
+            self.assertEqual(current, meta)
+            self.assertEqual(health["serial"], 1)
+            self.assertEqual(json.loads((path / "status-before.json").read_text())["serial"], 1)
+
+    def test_managed_capture_exhaustion_preserves_pointer_without_import(self):
+        first = self.capture()
+        directory = rs.store(self.root)
+        pointer = (directory / "current.json").read_bytes()
+        self.raw.update(rrdp={"https://example.net/notification.xml": {"status": 304}}, rsync={})
+        changed = dict(self.raw, serial=1)
+        stopped = False
+
+        @contextmanager
+        def session(stage):
+            nonlocal stopped
+            try:
+                yield rs.rh.stamp(self.raw["lastUpdateStart"])
+            finally:
+                stopped = True
+
+        with patch.object(rs.rh, "fetch_status", side_effect=[self.raw, changed] * 3), \
+             patch.object(rs, "download_vrps", side_effect=self.download) as download, \
+             patch.object(rs, "build_index") as index:
+            with self.assertRaisesRegex(ValueError, "validation changed"):
+                rs.capture(self.root, CONFIG, session=session)
+        self.assertTrue(stopped)
+        self.assertEqual(download.call_count, 3)
+        index.assert_not_called()
+        self.assertEqual((directory / "current.json").read_bytes(), pointer)
+        self.assertEqual(sorted(p.name for p in directory.glob("generation-*")), [first["generation"]])
 
     def test_capture_and_offline_read(self):
         first = self.capture()
