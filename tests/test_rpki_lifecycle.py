@@ -44,6 +44,24 @@ class LifecycleTests(unittest.TestCase):
                 self.assertIn("--property=User=routinator", launch)
                 self.assertEqual(idle.call_count, 2)
 
+    def test_thread_override_is_transient_and_bounded(self):
+        for value in (0, 3, True, "2"):
+            with patch.object(rl, "command") as cmd:
+                with self.assertRaisesRegex(ValueError, "thread override"):
+                    with rl.managed_session(Path("/tmp"), validation_threads=value):
+                        self.fail("unexpected start")
+                cmd.assert_not_called()
+        for value in (None, 1, 2):
+            with patch.object(rl, "check_config"), patch.object(rl, "assert_idle"), \
+                 patch.object(rl, "wait_completed"), patch.object(rl, "assert_owned"), \
+                 patch.object(rl, "report_usage"), patch.object(rl, "command", return_value=Mock(returncode=0)) as cmd:
+                with rl.managed_session(Path("/tmp"), validation_threads=value):
+                    pass
+                launch = cmd.call_args_list[0].args
+                flags = [x for x in launch if x.startswith("--validation-threads=")]
+                self.assertEqual(flags, [] if value is None else [f"--validation-threads={value}"])
+                self.assertEqual(launch[-1], "server")
+
     def test_timeout_and_stop_failure_fail_closed(self):
         with patch.object(rl, "check_config"), patch.object(rl, "assert_idle"), \
              patch.object(rl, "wait_completed", side_effect=ValueError("Timed out")), \
