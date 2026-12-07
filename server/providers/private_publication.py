@@ -259,6 +259,8 @@ def run(base, root, config, mode, builder=BUILDER):
                 dat = verify_candidate(bundle, base, config, builder, root / "vrps.json", generation)
                 committing = True
                 return commit(dat, stage, "candidate")
+        except InterruptedError:
+            raise
         except (ValueError, KeyError, TypeError, OSError, ReleaseError,
                 sqlite3.Error, subprocess.SubprocessError) as exc:
             if mode != "auto" or committing:
