@@ -58,6 +58,8 @@ remove_role() {
   # Removing a role never requires a GitHub connection.
   if command -v systemctl >/dev/null 2>&1; then
     if [[ "$ROLE" == server ]]; then
+      systemctl disable --now mmu-rpki-retention.timer 2>/dev/null || true
+      systemctl stop mmu-rpki-retention.service 2>/dev/null || true
       systemctl disable --now mmu-private-cycle.timer 2>/dev/null || true
       systemctl stop mmu-private-cycle.service 2>/dev/null || true
       systemctl disable --now mmu-provider-sync.timer 2>/dev/null || true
@@ -72,7 +74,8 @@ remove_role() {
   if [[ "$ROLE" == server ]]; then
     rm -f -- "$UNIT_DIR/mmu-provider-sync.service" "$UNIT_DIR/mmu-provider-sync.timer" \
       "$UNIT_DIR/mmu-geodb-prepare.service" "$UNIT_DIR/mmu-geodb-activate.service" \
-      "$UNIT_DIR/mmu-private-cycle.service" "$UNIT_DIR/mmu-private-cycle.timer"
+      "$UNIT_DIR/mmu-private-cycle.service" "$UNIT_DIR/mmu-private-cycle.timer" \
+      "$UNIT_DIR/mmu-rpki-retention.service" "$UNIT_DIR/mmu-rpki-retention.timer"
   fi
   for file in "${PROGRAM_FILES[@]}"; do
     rm -f -- "$DEST/$file"

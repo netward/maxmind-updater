@@ -24,7 +24,7 @@ for file in build_candidate.py managed_candidate.py sync_providers.py rpki_guard
   [[ -f "$SOURCE/providers/$file" ]] || { echo "Missing provider file: $file" >&2; exit 1; }
 done
 
-for unit in maxmind-updater.service maxmind-updater.timer mmu-provider-sync.service mmu-provider-sync.timer mmu-geodb-prepare.service mmu-geodb-activate.service mmu-private-cycle.service mmu-private-cycle.timer; do
+for unit in maxmind-updater.service maxmind-updater.timer mmu-provider-sync.service mmu-provider-sync.timer mmu-geodb-prepare.service mmu-geodb-activate.service mmu-private-cycle.service mmu-private-cycle.timer mmu-rpki-retention.service mmu-rpki-retention.timer; do
   [[ -f "$SCRIPT_DIR/systemd/$unit" ]] || { echo "Missing systemd unit: $unit" >&2; exit 1; }
 done
 
@@ -107,7 +107,7 @@ install -m 0644 "$SCRIPT_DIR/systemd/maxmind-updater.service" \
   /etc/systemd/system/maxmind-updater.service
 install -m 0644 "$SCRIPT_DIR/systemd/maxmind-updater.timer" \
   /etc/systemd/system/maxmind-updater.timer
-for unit in mmu-provider-sync.service mmu-provider-sync.timer mmu-geodb-prepare.service mmu-geodb-activate.service mmu-private-cycle.service mmu-private-cycle.timer; do
+for unit in mmu-provider-sync.service mmu-provider-sync.timer mmu-geodb-prepare.service mmu-geodb-activate.service mmu-private-cycle.service mmu-private-cycle.timer mmu-rpki-retention.service mmu-rpki-retention.timer; do
   install -m 0644 "$SCRIPT_DIR/systemd/$unit" "/etc/systemd/system/$unit"
 done
 systemctl daemon-reload
@@ -120,3 +120,5 @@ echo 'Configure and test: systemctl start maxmind-updater.service'
 echo 'Enable timer after success: systemctl enable --now maxmind-updater.timer'
 
 echo 'Private cycle service and timer installed; enable only after explicit configuration and acceptance.'
+
+echo 'RPKI retention units installed; enable only after manual maintenance acceptance.'

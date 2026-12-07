@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily private RPKI snapshot retention after the private cycle
+
+[Timer]
+OnCalendar=*-*-* 08:15:00 UTC
+AccuracySec=1min
+Persistent=false
+Unit=mmu-rpki-retention.service
+
+[Install]
+WantedBy=timers.target

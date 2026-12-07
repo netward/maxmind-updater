@@ -1,0 +1,17 @@
+[Unit]
+Description=Prune expired private RPKI snapshot generations
+After=maxmind-updater.service mmu-private-cycle.service mmu-provider-sync.service mmu-geodb-prepare.service mmu-geodb-activate.service routinator.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/maxmind-updater
+ExecStart=/usr/bin/python3 -u /opt/maxmind-updater/providers/rpki_snapshot.py prune --root /root/mmu-private-candidates --config /opt/maxmind-updater/config.yaml --keep-last 3 --min-age-hours 48 --apply
+TimeoutStartSec=30min
+TimeoutStopSec=90s
+UMask=0077
+PrivateNetwork=yes
+StateDirectory=mmu-rpki-retention
+StateDirectoryMode=0700
+Environment=TMPDIR=/var/lib/mmu-rpki-retention
+MemoryAccounting=yes
+IOAccounting=yes
