@@ -100,7 +100,7 @@ def check_added_routes(evidence, baseline, candidate, vrps, mode, *, allow_unver
                                       source, not allow_unverified)
                 if db.execute("SELECT DISTINCT family FROM evidence").fetchall() != [(family,)]:
                     raise ValueError(f"Unexpected BGP evidence family: {name}")
-                routes = effective_routes(route_records(db, family, vrps, mode))
+                routes = effective_routes(route_records(db, family, vrps, mode, rpki_ranges=added))
                 wanted = ((a, b, True) for a, b in added)
                 for a, b, required, origin in interval_segments(wanted, routes):
                     if a > added[-1][1]:
