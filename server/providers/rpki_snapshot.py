@@ -3,7 +3,7 @@
 
 This stage does not manage Routinator's lifecycle or publish any GeoIP data.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import argparse
@@ -160,8 +160,12 @@ def leased_snapshot(root, config):
         yield result
 
 
-def capture(root, config):
-    """Stage both status samples and VRPs, then atomically commit a pointer."""
+def capture(root, config, *, session=None):
+    """Stage both status samples and VRPs, then atomically commit a pointer.
+
+    An optional managed session yields its fresh-validation start boundary.
+    Exit it (including confirmed shutdown) before parsing or accepting VRPs.
+    """
     options, age = policy(config)
     directory = store(root)
     with lock(directory):
@@ -172,16 +176,23 @@ def capture(root, config):
         del old
         with tempfile.TemporaryDirectory(prefix=".capture-", dir=directory) as tmp:
             stage = Path(tmp)
-            before_raw = rh.fetch_status(stage)
-            observed_before = datetime.now(timezone.utc)
-            before = rh.check_status(before_raw, options, age, previous, observed_before)
-            (stage / "status.json").unlink(missing_ok=True)
-            write_json(stage / "status-before.json", before_raw)
-            download_vrps(stage / "vrps.json")
+            with (session(stage) if session else nullcontext(None)) as started:
+                before_raw = rh.fetch_status(stage)
+                observed_before = datetime.now(timezone.utc)
+                before = rh.check_status(before_raw, options, age, previous, observed_before)
+                (stage / "status.json").unlink(missing_ok=True)
+                write_json(stage / "status-before.json", before_raw)
+                download_vrps(stage / "vrps.json")
+                after_raw = rh.fetch_status(stage)
+                observed_after = datetime.now(timezone.utc)
+                after = rh.check_status(after_raw, options, age, previous, observed_after)
+                if started is not None:
+                    for sample in (before, after):
+                        if (sample["validation_state"] != "completed"
+                                or rh.stamp(sample["validation_start"]) < started):
+                            raise ValueError("Managed Routinator did not complete a fresh validation")
+            # In managed mode, the validator and its children are already stopped.
             vrps = load_vrps(stage / "vrps.json", age)
-            after_raw = rh.fetch_status(stage)
-            observed_after = datetime.now(timezone.utc)
-            after = rh.check_status(after_raw, options, age, previous, observed_after)
             rh.check_export(before, after, vrps)
             if previous_done is not None and rh.stamp(after["validation_done"]) < previous_done:
                 raise ValueError("RPKI completed validation moved backwards")
