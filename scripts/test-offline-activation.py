@@ -37,13 +37,17 @@ def verify_active(root, expected):
     return manifest
 
 
-def run(base, root, config):
+def run(base, root, config, *, already_active=False, expected_archive=None):
     root = pp.private_root(root)
     require(config.get("candidate_build", {}).get("rpki_source") == "routinator_snapshot",
             "This acceptance test requires offline snapshots")
     rl.assert_idle()
     archive = sp.archive_target(root)
     original_hash = pp.sha256(archive)
+    if already_active:
+        require(expected_archive is not None, "Already-active acceptance requires reviewed archive SHA256")
+    if expected_archive is not None:
+        require(original_hash == expected_archive, "Prepared archive changed")
     with sp.open_archive(archive) as (z, meta):
         require(meta["prepared_mode"] == "candidate", "Expected prepared candidate")
         require(meta["inputs"] == sp.inputs(base, config), "Prepared inputs changed")
@@ -57,7 +61,8 @@ def run(base, root, config):
                       "group_coverage": {tag: report["coverage"][tag] for tag in config["groups"]}},
                      indent=2), flush=True)
     start = time.monotonic()
-    sp.activate(base, root, config, "candidate")
+    if not already_active:
+        sp.activate(base, root, config, "candidate")
     active = verify_active(root, candidate)
     channel = root / "publication"
     pin = json.loads((channel / "baseline-pin.json").read_text())
@@ -65,7 +70,7 @@ def run(base, root, config):
     require(pp.sha256(channel / "releases" / baseline / "geoip.dat") == baseline,
             "Pinned baseline differs from prepared DAT")
     print("Staged MaxMind baseline pinned without switching active candidate", flush=True)
-    print(f"Candidate activation verified: {time.monotonic()-start:.3f}s", flush=True)
+    print(f"{'Existing candidate verified' if already_active else 'Candidate activation verified'}: {time.monotonic()-start:.3f}s", flush=True)
     rl.assert_idle()
 
     # Simulate unavailable evidence in a separate channel with an already
@@ -95,6 +100,8 @@ def run(base, root, config):
     verify_active(fallback, baseline)
     pin = json.loads((fallback / "publication/baseline-pin.json").read_text())
     require(pin["sha256"] == baseline, "Baseline pin differs")
+    require(pp.sha256(fallback / "publication/geoip.dat.bak") == candidate, "Fallback backup differs")
+    require(pp.sha256(fallback / sp.ARCHIVE) == original_hash, "Fallback archive changed")
     print(f"Automatic fallback verified: {time.monotonic()-start:.3f}s", flush=True)
     require(verify_active(root, candidate) == active, "Original candidate channel changed")
     require(pp.sha256(archive) == original_hash, "Original prepared archive changed")
@@ -107,6 +114,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", required=True, type=Path)
     parser.add_argument("--root", required=True, type=Path)
+    parser.add_argument("--already-active", action="store_true",
+                        help="Verify original active candidate without reactivating it")
+    parser.add_argument("--archive-sha256", help="Independently reviewed archive digest")
     args = parser.parse_args()
     base, root = args.base.resolve(), args.root
     if root.is_symlink() or not root.is_dir():
@@ -117,7 +127,8 @@ def main():
         with pp.LOCK.open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             config = yaml.safe_load((base / "config.yaml").read_text())
-            run(base, root, config)
+            run(base, root, config, already_active=args.already_active,
+                expected_archive=args.archive_sha256)
     except sp.ERRORS as exc:
         parser.exit(1, f"Offline acceptance failed: {exc}\n")
 
