@@ -39,7 +39,7 @@ def union(ranges):
     return result
 
 
-def route_records(db, family):
+def route_records(db, family, vrps=None, rpki_mode="off", relevant=None, rpki_counts=None):
     """Collapse all observations of a prefix; ambiguous origin remains unknown."""
     bits = 32 if family == 4 else 128
     query = ("SELECT ip_start,ip_end,prefix_length,origin_groups FROM evidence "
@@ -72,6 +72,12 @@ def route_records(db, family):
                 n = g[0]
                 if n != 23456 and not 64512 <= n <= 65535 and n < 4200000000:
                     origin = n
+        if vrps is not None and origin is not None and (relevant is None or origin in relevant):
+            status = vrps.validate(family, start, length, origin)
+            if rpki_counts is not None:
+                rpki_counts[status] += 1
+            if status == "invalid" or (rpki_mode == "require_valid" and status != "valid"):
+                origin = None  # mask parent, do not delete the more-specific route
         yield start, end, origin
 
 
@@ -228,7 +234,10 @@ def snapshot_hashes(snapshot):
     return {p: sha256(snapshot / p) for p in paths}
 
 
-def run(snapshot, database, config, policy, bgp_dir, root, builder, allow_unverified):
+def run(snapshot, database, config, policy, bgp_dir, root, builder, allow_unverified,
+        vrps=None, rpki_mode="off"):
+    if rpki_mode not in ("off", "reject_invalid", "require_valid") or (rpki_mode != "off") != (vrps is not None):
+        raise ValueError("Inconsistent RPKI policy")
     snapshot, root, builder = snapshot.resolve(), root.resolve(), builder.resolve()
     # Do not place an experimental artifact in the managed server/web trees.
     for forbidden in (Path("/opt/maxmind-updater"), Path("/var/www"), Path("/usr/share/nginx")):
@@ -263,6 +272,7 @@ def run(snapshot, database, config, policy, bgp_dir, root, builder, allow_unveri
         approved = {tag: {} for tag in groups}
         diagnostics = {}
         sources = {}
+        rpki_stats = {}
         with ExitStack() as stack:
             db, sources["ipinfo"] = open_evidence(stack, database, "ipinfo-lite", True)
             for family in (4, 6):
@@ -282,7 +292,12 @@ def run(snapshot, database, config, policy, bgp_dir, root, builder, allow_unveri
                     if bdb.execute("SELECT DISTINCT family FROM evidence").fetchall() != [(family,)]:
                         raise ValueError("Unexpected BGP address family")
                     sources[key] = meta
-                    selected = list(confirm(selected, effective_routes(route_records(bdb, family))))
+                    rpki_counts = Counter()
+                    relevant = {label[0] for _, _, label in selected}
+                    selected = list(confirm(selected, effective_routes(route_records(
+                        bdb, family, vrps, rpki_mode, relevant, rpki_counts))))
+                    if vrps is not None:
+                        rpki_stats[key] = dict(rpki_counts)
                     for a, b, (_, tag) in selected:
                         stats[tag][source] += b - a + 1
                 for tag in groups:
@@ -312,6 +327,9 @@ def run(snapshot, database, config, policy, bgp_dir, root, builder, allow_unveri
                       "organization_rules": policy, "groups": groups,
                       "baseline_sha256": sha256(bundle / "geoip-baseline.dat"),
                       "candidate_sha256": sha256(bundle / "geoip-candidate.dat")}
+            if vrps is not None:
+                report["rpki"] = {"mode": rpki_mode, "vrp_sha256": vrps.digest,
+                                  "generated": vrps.generated, "route_counts": rpki_stats}
             (bundle / "candidate-report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
             (bundle / "candidate-report.json").chmod(0o600)
             os.rename(bundle, final)

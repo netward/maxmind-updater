@@ -14,7 +14,7 @@ import sqlite3
 import subprocess
 import tempfile
 import uuid
-from contextlib import closing
+from contextlib import closing, contextmanager
 
 import yaml
 import fetch_bgp
@@ -46,8 +46,33 @@ def settings(config):
     return value.get("enabled", False), value.get("allow_unverified_bgp", False), age
 
 
+def maintenance_settings(config):
+    value = config.get("provider_maintenance", {})
+    if not isinstance(value, dict) or set(value) - {
+            "max_checked_age_hours", "retention_enabled", "keep_last",
+            "min_age_hours", "candidate_cache"}:
+        raise ValueError("Invalid provider_maintenance options")
+    for key in ("retention_enabled", "candidate_cache"):
+        if type(value.get(key, False if key == "retention_enabled" else True)) is not bool:
+            raise ValueError(f"provider_maintenance.{key} must be boolean")
+    for key, default, low, high in (
+            ("max_checked_age_hours", 36, 1, 168),
+            ("keep_last", 3, 2, 30), ("min_age_hours", 48, 48, 720)):
+        n = value.get(key, default)
+        if type(n) is not int or not low <= n <= high:
+            raise ValueError(f"Invalid provider_maintenance.{key}")
+    return {"max_checked_age_hours": value.get("max_checked_age_hours", 36),
+            "retention_enabled": value.get("retention_enabled", False),
+            "keep_last": value.get("keep_last", 3),
+            "min_age_hours": value.get("min_age_hours", 48),
+            "candidate_cache": value.get("candidate_cache", True)}
+
+
 def store(root):
-    root = Path(root).resolve()
+    root = Path(root)
+    if root.is_symlink():
+        raise ValueError("Unsafe private provider root")
+    root = root.resolve()
     for path in (Path("/opt/maxmind-updater"), Path("/var/www"), Path("/usr/share/nginx")):
         if root == path or path in root.parents:
             raise ValueError("Use a separate private provider root")
@@ -154,6 +179,115 @@ def active_evidence(root):
     return path
 
 
+def utc_timestamp(value):
+    dt = datetime.fromisoformat(value)
+    if dt.tzinfo is None:
+        raise ValueError("Expected timezone-aware timestamp")
+    return dt.astimezone(timezone.utc)
+
+
+def freshness(manifest, config, now=None):
+    now = now or datetime.now(timezone.utc)
+    age = maintenance_settings(config)["max_checked_age_hours"]
+    days = settings(config)[2]
+    problems = []
+    checked = utc_timestamp(manifest["checked_at"])
+    if checked > now or now - checked > timedelta(hours=age):
+        problems.append("generation check time expired or in future")
+    for family in (4, 6):
+        name = f"caida-pfx2as-v{family}.sqlite3"
+        url = fetch_bgp.caida_url(manifest["files"][name]["url"], family)
+        match = re.search(r"-(\d{8})-(\d{4})\.pfx2as\.gz$", url)
+        stamp = datetime.strptime(match[1] + match[2], "%Y%m%d%H%M").replace(tzinfo=timezone.utc)
+        if stamp > now or now - stamp > timedelta(days=days):
+            problems.append(f"CAIDA IPv{family} snapshot expired or in future")
+    return problems
+
+
+@contextmanager
+def generation_lock(directory, shared=False):
+    fd = os.open(directory / ".sync.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+") as lock:
+        fcntl.flock(lock, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+        yield
+
+
+@contextmanager
+def leased_evidence(root, config):
+    directory = store(root)
+    with generation_lock(directory, shared=True):
+        path, manifest = current_generation(directory)
+        if path is None:
+            raise ValueError("No synchronized provider generation")
+        problems = freshness(manifest, config)
+        if problems:
+            raise ValueError("Stale provider evidence: " + "; ".join(problems))
+        yield path
+
+
+def retention(directory, config, dry_run=True, now=None):
+    opts = maintenance_settings(config)
+    if not opts["retention_enabled"]:
+        return []
+    now = now or datetime.now(timezone.utc)
+    active, _ = current_generation(directory)
+    if active is None:
+        raise ValueError("Cannot prune without an active generation")
+    entries = []
+    allowed = set(FILES) | {"ipinfo-state.json", "manifest.json", ".ipinfo.lock"}
+    for path in directory.iterdir():
+        if not GENERATION.fullmatch(path.name):
+            continue
+        if path.is_symlink() or not path.is_dir():
+            raise ValueError("Unsafe generation directory")
+        private_dir(path)
+        actual = {f.name for f in path.iterdir()}
+        if not set(FILES).issubset(actual) or not actual.issubset(allowed):
+            raise ValueError("Unexpected generation contents")
+        for file in path.iterdir():
+            regular(file)
+        manifest = read_json(path / "manifest.json")
+        if manifest.get("schema_version") != 1 or set(manifest.get("files", {})) != set(FILES):
+            raise ValueError("Invalid generation manifest")
+        stamp = max(utc_timestamp(manifest["checked_at"]),
+                    datetime.fromtimestamp(path.stat().st_mtime, timezone.utc))
+        entries.append((stamp, path))
+    entries.sort(reverse=True)
+    protected = {path for _, path in entries[:opts["keep_last"]]} | {active}
+    targets = [path for stamp, path in entries if path not in protected
+               and now - stamp >= timedelta(hours=opts["min_age_hours"])]
+    for path in targets:
+        if not dry_run:
+            shutil.rmtree(path)
+        print(f"Provider retention {'would remove' if dry_run else 'removed'}: {path.name}", flush=True)
+    return targets
+
+
+def health_write(directory, result):
+    with tempfile.TemporaryDirectory(prefix=".health-", dir=directory) as tmp:
+        path = Path(tmp) / "health.json"
+        write_json(path, result)
+        os.replace(path, directory / "health.json")
+        fsync_dir(directory)
+
+
+@contextmanager
+def tracked_refresh(directory):
+    started = datetime.now(timezone.utc).isoformat()
+    health_write(directory, {"started_at": started, "status": "running"})
+    try:
+        yield
+    except Exception as exc:
+        # Never persist raw exceptions that could contain credentials.
+        health_write(directory, {"started_at": started, "status": "failed",
+                                 "error_type": type(exc).__name__,
+                                 "finished_at": datetime.now(timezone.utc).isoformat()})
+        raise
+    else:
+        health_write(directory, {"started_at": started, "status": "ok",
+                                 "finished_at": datetime.now(timezone.utc).isoformat()})
+
+
 def inspect_database(path, source, family, url, previous=None):
     path = regular(path)
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
@@ -203,9 +337,8 @@ def refresh(root, config):
     if not allow:
         raise ValueError("HTTPS-only BGP sources require explicit allow_unverified_bgp")
     directory = store(root)
-    fd = os.open(directory / ".sync.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "r+") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    maintenance_settings(config)
+    with generation_lock(directory), tracked_refresh(directory):
         previous, old_manifest = current_generation(directory)
         old_size = sum((previous / f).stat().st_size for f in FILES) if previous else 0
         if shutil.disk_usage(directory).free < MIN_FREE + old_size:
@@ -224,15 +357,20 @@ def refresh(root, config):
                 for source in ("caida-pfx2as", "ripe-ris"):
                     if shutil.disk_usage(directory).free < 2 * 1024**3:
                         raise ValueError("Insufficient reserve for BGP import")
+                    name = f"{source}-v{family}.sqlite3"
                     fetch_bgp.sync(data, source, family,
                                    url=urls[family] if source == "caida-pfx2as" else None,
-                                   allow_unverified=True)
+                                   allow_unverified=True,
+                                   previous=previous / name if previous else None,
+                                   previous_meta=old_manifest["files"][name] if old_manifest else None)
             records = {}
             for name, (source, family) in FILES.items():
                 url = ("https://ipinfo.io/data/ipinfo_lite.csv.gz" if family is None else
                        urls[family] if source == "caida-pfx2as" else fetch_bgp.RIS.format(family=family))
                 records[name] = inspect_database(data / name, source, family, url,
                     old_manifest["files"][name] if old_manifest else None)
+                if family is not None:
+                    records[name]["importer_sha256"] = fetch_bgp.importer_fingerprint()
             # All five databases passed checks before the active pointer changes.
             manifest = {"schema_version": 1, "checked_at": datetime.now(timezone.utc).isoformat(),
                         "files": records}
@@ -250,6 +388,12 @@ def refresh(root, config):
             os.replace(stage / "current.json", directory / "current.json")
             fsync_dir(directory)
             print(f"Provider generation ready: {directory / name}", flush=True)
+            # Retention is separate from the generation commit. Report any
+            # cleanup failure without misrepresenting an already committed sync.
+            try:
+                retention(directory, config, dry_run=False)
+            except (ValueError, KeyError, TypeError, OSError) as exc:
+                print(f"Provider retention failed: {type(exc).__name__}", flush=True)
             return directory / name
 
 
@@ -260,13 +404,26 @@ def main():
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--plan", action="store_true")
     action.add_argument("--status", action="store_true")
+    action.add_argument("--prune", action="store_true")
+    action.add_argument("--prune-dry-run", action="store_true")
     args = parser.parse_args()
     try:
         config = yaml.safe_load(args.config.read_text(encoding="utf-8"))
         enabled, allow, age = settings(config)
         if args.status:
-            path, manifest = current_generation(store(args.root))
-            print(json.dumps({"generation": str(path) if path else None, "manifest": manifest}, indent=2))
+            directory = store(args.root)
+            with generation_lock(directory, shared=True):
+                path, manifest = current_generation(directory)
+                health_path = directory / "health.json"
+                health = read_json(health_path) if health_path.exists() else None
+                print(json.dumps({"generation": str(path) if path else None, "manifest": manifest,
+                                  "freshness_errors": freshness(manifest, config) if manifest else ["no generation"],
+                                  "last_attempt": health}, indent=2))
+        elif args.prune or args.prune_dry_run:
+            directory = store(args.root)
+            with generation_lock(directory):
+                targets = retention(directory, config, dry_run=args.prune_dry_run)
+                print(f"Provider retention targets: {len(targets)}")
         elif args.plan:
             with tempfile.TemporaryDirectory(prefix=".plan-", dir=store(args.root)) as temp:
                 print(json.dumps(discover(Path(temp), age), indent=2))

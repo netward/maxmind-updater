@@ -20,7 +20,7 @@ for file in downloader.py verify.py extract.py generate_asn_groups.py \
   fi
 done
 
-for file in build_candidate.py managed_candidate.py sync_providers.py compare_providers.py reconcile_providers.py organization_policy.py organization-policy.json fetch_providers.py fetch_bgp.py import_evidence.py; do
+for file in build_candidate.py managed_candidate.py sync_providers.py rpki_guard.py compare_providers.py reconcile_providers.py organization_policy.py organization-policy.json fetch_providers.py fetch_bgp.py import_evidence.py; do
   [[ -f "$SOURCE/providers/$file" ]] || { echo "Missing provider file: $file" >&2; exit 1; }
 done
 
@@ -61,7 +61,7 @@ for file in downloader.py verify.py extract.py generate_asn_groups.py \
   install -m 0755 "$SOURCE/$file" "$DEST/$file"
 done
 install -d -m 0700 "$DEST/providers"
-for file in build_candidate.py managed_candidate.py sync_providers.py compare_providers.py reconcile_providers.py organization_policy.py fetch_providers.py fetch_bgp.py import_evidence.py; do
+for file in build_candidate.py managed_candidate.py sync_providers.py rpki_guard.py compare_providers.py reconcile_providers.py organization_policy.py fetch_providers.py fetch_bgp.py import_evidence.py; do
   install -m 0700 "$SOURCE/providers/$file" "$DEST/providers/$file"
 done
 install -m 0600 "$SOURCE/providers/organization-policy.json" "$DEST/providers/organization-policy.json"
