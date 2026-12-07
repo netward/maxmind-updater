@@ -24,7 +24,7 @@ class IndependentCacheTests(unittest.TestCase):
         self.workspace.mkdir(mode=0o700)
         self.config = {"paths": {"output_geoip_path": str(self.public / "geoip.dat")},
                        "groups": {"google": {"names": ["Google"]}},
-                       "build": {"country_source": "maxmind", "include_private": True},
+                       "build": {"country_source": "maxmind", "include_private": True, "min_country_tags": 2},
                        "disk_guard": {"enabled": False}}
         for path in csv_inputs(self.source, self.config).values():
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -45,7 +45,8 @@ class IndependentCacheTests(unittest.TestCase):
         report = generated / "report.json"
         dat.write_bytes(group("google", bytes((8, 8, 8, 8))) +
                         group("private", bytes((10, 0, 0, 0)), 8) +
-                        group("us", bytes((1, 1, 1, 1))))
+                        group("us", bytes((1, 1, 1, 1))) +
+                        group("cn", bytes((2, 2, 2, 2))))
         report.write_text('{"google":{"cidr_count":1}}')
         publish(dat, Path(config["paths"]["output_geoip_path"]), config, report)
 
