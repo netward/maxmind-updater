@@ -121,9 +121,11 @@ def wait_completed(stage, unit, started, timeout):
             reason = "HTTP 503 (initial validation)" if exc.returncode == 22 else f"API not ready (curl={exc.returncode})"
         else:
             if raw.get("lastUpdateStart") and raw.get("lastUpdateDone"):
-                start = rh.stamp(raw["lastUpdateStart"])
                 done = rh.stamp(raw["lastUpdateDone"])
-                if started <= start <= done:
+                # Initial publication can immediately start another cycle.
+                # The completed payload is still usable; its generated timestamp
+                # is checked against this session after export.
+                if done >= started:
                     progress(f"Validation completed; elapsed={int(time.monotonic()-begin)}s")
                     return
         now = time.monotonic()
