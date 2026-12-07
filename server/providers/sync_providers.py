@@ -14,7 +14,7 @@ import sqlite3
 import subprocess
 import tempfile
 import uuid
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 
 import yaml
 import fetch_bgp
@@ -419,29 +419,27 @@ def main():
     action.add_argument("--prune-dry-run", action="store_true")
     args = parser.parse_args()
     try:
-        config = yaml.safe_load(args.config.read_text(encoding="utf-8"))
-        enabled, allow, age = settings(config)
-        if args.status:
-            directory = store(args.root)
-            with generation_lock(directory, shared=True):
-                path, manifest = current_generation(directory)
-                health_path = directory / "health.json"
-                health = read_json(health_path) if health_path.exists() else None
-                print(json.dumps({"generation": str(path) if path else None, "manifest": manifest,
-                                  "freshness_errors": freshness(manifest, config) if manifest else ["no generation"],
-                                  "last_attempt": health}, indent=2))
-        elif args.prune or args.prune_dry_run:
-            with updater_lock():
+        with (nullcontext() if args.status else updater_lock()):
+            config = yaml.safe_load(args.config.read_text(encoding="utf-8"))
+            enabled, allow, age = settings(config)
+            if args.status:
+                directory = store(args.root)
+                with generation_lock(directory, shared=True):
+                    path, manifest = current_generation(directory)
+                    health_path = directory / "health.json"
+                    health = read_json(health_path) if health_path.exists() else None
+                    print(json.dumps({"generation": str(path) if path else None, "manifest": manifest,
+                                      "freshness_errors": freshness(manifest, config) if manifest else ["no generation"],
+                                      "last_attempt": health}, indent=2))
+            elif args.prune or args.prune_dry_run:
                 directory = store(args.root)
                 with generation_lock(directory):
                     targets = retention(directory, config, dry_run=args.prune_dry_run)
                     print(f"Provider retention targets: {len(targets)}")
-        elif args.plan:
-            with updater_lock():
+            elif args.plan:
                 with tempfile.TemporaryDirectory(prefix=".plan-", dir=store(args.root)) as temp:
                     print(json.dumps(discover(Path(temp), age), indent=2))
-        else:
-            with updater_lock():
+            else:
                 refresh(args.root, config)
     except (ValueError, KeyError, TypeError, OSError, sqlite3.Error, subprocess.SubprocessError) as exc:
         raise SystemExit(f"Provider sync rejected: {exc}") from exc
