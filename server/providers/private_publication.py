@@ -250,7 +250,7 @@ def run(base, root, config, mode, builder=BUILDER):
                 _, generation = current_generation(store(root))
                 if generation is None:
                     raise ValueError("Missing synchronized generation")
-                if config["candidate_build"].get("rpki_source") == "routinator_snapshot":
+                if config.get("candidate_build", {}).get("rpki_source") == "routinator_snapshot":
                     from rpki_snapshot import leased_snapshot
                     with leased_snapshot(root, config) as (_, _, vrps, _):
                         dat = verify_candidate(bundle, base, config, builder, None, generation, vrps=vrps)
