@@ -113,3 +113,28 @@ isolated copies, not adversarial root modification, power-loss certification,
 full atomicity for legacy HTTP clients or production writer/retention
 coordination. Production ACL preservation, boot recovery integration, cleanup
 recovery and independent pinned baseline remain future work.
+
+
+## P2.7d — independent baseline store rehearsal
+
+Run `python3 scripts/rehearse_baseline_store.py --target <known historical public MaxMind SHA256>`
+in a checkout under PrivateNetwork=yes. Global lock and fresh root-only workspace.
+The active public MaxMind release is copied to a sibling baseline-store/releases
+directory. All four immutable files are independently hashed, validated, synced
+and installed before baseline-pin.json is atomically replaced. An identical
+pin is a no-op; a failed pointer write leaves the previous pin. Existing
+immutable bytes must match. This does not authenticate origin: the rehearsal
+depends on the known MaxMind-only source channel, never a Candidate.
+
+Switch the isolated public copy to the distinct historical MaxMind release.
+Use real release_retention.run with keep_last=1, min_age_hours=48 and supplied
+test clock advanced 49 hours, only inside the isolated copy. The public copy
+of the pinned release must actually be deleted, while the independent pin and
+all four files survive. Reimport the pinned release and use the durable journal
+to switch back. Verify the source channel and module unchanged. Report
+import_and_switch_seconds separately; this includes reimport/validation and
+is not a guaranteed production latency. No host clock or live policy changes,
+no Candidate exposure. No production integration yet. Baseline storage
+retention, abandoned staging cleanup and provenance from the daily builder
+must be designed before deployment; arbitrary active public releases must
+not be automatically treated as MaxMind once promotion is implemented.
