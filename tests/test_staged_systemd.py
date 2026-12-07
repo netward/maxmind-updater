@@ -7,13 +7,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class StagedSystemdTests(unittest.TestCase):
     def test_units_manual_private_and_bounded(self):
-        for action, timeout in (("prepare", "45min"), ("activate", "10min")):
+        for action, timeout in (("prepare", "90min"), ("activate", "10min")):
             with self.subTest(action=action):
                 unit = (ROOT / f"deploy/systemd/mmu-geodb-{action}.service").read_text()
                 self.assertIn("Type=oneshot", unit)
                 self.assertIn("Environment=MMU_GEODB_MODE=maxmind", unit)
                 self.assertIn("EnvironmentFile=-/opt/maxmind-updater/geodb-stage.env", unit)
-                self.assertIn(f"staged_publication.py {action} --mode ${{MMU_GEODB_MODE}}", unit)
+                entry = "rpki_pipeline.py" if action == "prepare" else "staged_publication.py activate"
+                self.assertIn(f"{entry} --mode ${{MMU_GEODB_MODE}}", unit)
                 self.assertIn(f"TimeoutStartSec={timeout}", unit)
                 self.assertIn("UMask=0077", unit)
                 for forbidden in ("[Install]", "OnSuccess=", "Wants=", "Requires=", "OnCalendar="):
