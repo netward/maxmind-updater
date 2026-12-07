@@ -85,7 +85,7 @@ def candidate_gate(config):
         raise ValueError("Candidate selection requires managed synchronized evidence and active RPKI policy")
 
 
-def verify_candidate(bundle, base, config, builder, vrp_path, generation, now=None):
+def verify_candidate(bundle, base, config, builder, vrp_path, generation, now=None, *, vrps=None):
     """Independently verify binary differences, provenance and current VRP digest."""
     now = now or datetime.now(timezone.utc)
     report_path = regular(bundle / "candidate-report.json")
@@ -94,7 +94,8 @@ def verify_candidate(bundle, base, config, builder, vrp_path, generation, now=No
     report = json.loads(report_path.read_text(encoding="utf-8"))
     options = config["candidate_build"]
     mode = options["rpki_mode"]
-    vrps = load_vrps(vrp_path, options.get("rpki_max_age_hours", 24), now)
+    if vrps is None:
+        vrps = load_vrps(vrp_path, options.get("rpki_max_age_hours", 24), now)
     if (report.get("schema_version") != 1
             or report.get("policy") != "missing-maxmind-asn-dual-bgp-private"
             or report.get("maxmind_files_sha256") != snapshot_hashes(base)
@@ -249,6 +250,12 @@ def run(base, root, config, mode, builder=BUILDER):
                 _, generation = current_generation(store(root))
                 if generation is None:
                     raise ValueError("Missing synchronized generation")
+                if config["candidate_build"].get("rpki_source") == "routinator_snapshot":
+                    from rpki_snapshot import leased_snapshot
+                    with leased_snapshot(root, config) as (_, _, vrps, _):
+                        dat = verify_candidate(bundle, base, config, builder, None, generation, vrps=vrps)
+                        committing = True
+                        return commit(dat, stage, "candidate")
                 dat = verify_candidate(bundle, base, config, builder, root / "vrps.json", generation)
                 committing = True
                 return commit(dat, stage, "candidate")
