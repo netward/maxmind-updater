@@ -38,3 +38,15 @@ configuration, not arbitrary binaries or URLs. A future step installs a
 dedicated controller unit and coordinates boot/timers. The existing
 routinator_http DAT mode still needs a running daemon; the offline DAT
 integration comes in P2.6f.5c. No external publication is involved.
+
+## Startup diagnostics
+
+HTTP 503 before the first completed validation is expected. The controller
+captures curl diagnostics and reports progress at 30-second intervals;
+other HTTP failures are rejected rather than silently retried. SIGINT and
+SIGTERM trigger cleanup; start/stop transactions defer those signals until
+complete. SIGKILL still requires the systemd runtime backstop.
+For an auditable test redirect both streams to a private logfile, monitor
+it from another SSH session, and let the job finish without Ctrl+C.
+Before restoring the packaged daemon verify that no transient validator or
+controller remains. Do not start a test close to the production timer.

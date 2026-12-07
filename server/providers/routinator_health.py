@@ -55,13 +55,18 @@ def stamp(value):
     return parsed.astimezone(timezone.utc)
 
 
-def fetch_status(directory):
+def fetch_status(directory, *, startup=False):
     path = directory / "status.json"
-    subprocess.run(["curl", "--disable", "--noproxy", "*", "--proto", "=http",
-                    "--fail", "--silent", "--show-error", "--connect-timeout", "5",
-                    "--max-time", "30", "--max-filesize", str(16 * 1024**2),
-                    "--output", str(path), "http://127.0.0.1:8323/api/v1/status"],
-                   check=True, timeout=40, env={"PATH": os.defpath})
+    cmd = ["curl", "--disable", "--noproxy", "*", "--proto", "=http",
+           "--fail", "--silent", "--show-error", "--connect-timeout", "5",
+           "--max-time", "30", "--max-filesize", str(16 * 1024**2)]
+    if startup:
+        # Keep the exact HTTP status separate from curl's exit code. The
+        # lifecycle controller decides whether an error is retryable.
+        cmd.extend(["--write-out", "%{http_code}"])
+    cmd.extend(["--output", str(path), "http://127.0.0.1:8323/api/v1/status"])
+    kwargs = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True} if startup else {}
+    subprocess.run(cmd, check=True, timeout=40, env={"PATH": os.defpath}, **kwargs)
     if not 0 < path.stat().st_size <= 16 * 1024**2:
         raise ValueError("Invalid Routinator status size")
     return obj(json.loads(path.read_text(encoding="utf-8")))

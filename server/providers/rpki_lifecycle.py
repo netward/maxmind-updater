@@ -10,6 +10,7 @@ import os
 import signal
 import socket
 import subprocess
+import sys
 import time
 import uuid
 
@@ -37,7 +38,7 @@ HARDENING = (
 
 def command(*args, check=True, timeout=40):
     return subprocess.run(args, check=check, timeout=timeout, text=True,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
                           env={"PATH": os.defpath, "LC_ALL": "C"})
 
 
@@ -91,23 +92,57 @@ def assert_owned(unit):
         raise ValueError("Unexpected Routinator process ownership")
 
 
+def progress(message):
+    print(f"[RPKI] {message}", file=sys.stderr, flush=True)
+
+
+def retryable_status(exc):
+    # 503: initial validation has not produced a payload.
+    # 7, 28, 52, 56: connection/startup/receive failures.
+    if exc.returncode == 22:
+        return (exc.stdout or "").strip() == "503"
+    return exc.returncode in (7, 28, 52, 56)
+
+
 def wait_completed(stage, unit, started, timeout):
-    deadline = time.monotonic() + timeout
+    begin = time.monotonic()
+    deadline = begin + timeout
+    next_log = begin
+    progress(f"Waiting for initial validation; timeout={timeout}s")
     while time.monotonic() < deadline:
         assert_owned(unit)
+        reason = "waiting for a fresh completed cycle"
         try:
-            raw = rh.fetch_status(stage)
-        except subprocess.CalledProcessError:
-            # API can be unavailable while the initial validation starts.
-            time.sleep(2)
-            continue
-        if raw.get("lastUpdateStart") and raw.get("lastUpdateDone"):
-            start = rh.stamp(raw["lastUpdateStart"])
-            done = rh.stamp(raw["lastUpdateDone"])
-            if started <= start <= done:
-                return
-        time.sleep(2)
+            raw = rh.fetch_status(stage, startup=True)
+        except subprocess.CalledProcessError as exc:
+            if not retryable_status(exc):
+                raise ValueError(f"Routinator status request failed: curl={exc.returncode}, "
+                                 f"HTTP={exc.stdout or 'unknown'}, {exc.stderr or ''}") from exc
+            reason = "HTTP 503 (initial validation)" if exc.returncode == 22 else f"API not ready (curl={exc.returncode})"
+        else:
+            if raw.get("lastUpdateStart") and raw.get("lastUpdateDone"):
+                start = rh.stamp(raw["lastUpdateStart"])
+                done = rh.stamp(raw["lastUpdateDone"])
+                if started <= start <= done:
+                    progress(f"Validation completed; elapsed={int(time.monotonic()-begin)}s")
+                    return
+        now = time.monotonic()
+        if now >= next_log:
+            progress(f"{reason}; elapsed={int(now-begin)}s, remaining={max(0, int(deadline-now))}s")
+            next_log = now + 30
+        time.sleep(min(2, max(0, deadline - now)))
     raise ValueError("Timed out waiting for a new completed Routinator validation")
+
+
+@contextmanager
+def defer_interrupts():
+    # Keep launch and cleanup systemctl transactions intact on Ctrl+C/SIGTERM.
+    # A pending signal is delivered when the previous mask is restored.
+    old = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, old)
 
 
 @contextmanager
@@ -124,18 +159,21 @@ def managed_session(stage, timeout=1800):
     args.extend(["/usr/bin/routinator", "--config=" + str(CONFIG), "--syslog", "server"])
     print(f"Starting managed Routinator: {unit}", flush=True)
     try:
-        command(*args)
+        with defer_interrupts():
+            command(*args)
         wait_completed(stage, unit, started, timeout)
+        progress("Downloading coherent status and VRP export")
         yield started
         assert_owned(unit)
     finally:
         # A unique unit name avoids stopping any pre-existing instance. Even
         # on ambiguous start failure, only our own transient unit is targeted.
-        stopped = command("systemctl", "stop", unit, check=False, timeout=70)
-        if stopped.returncode and state(unit) not in ("inactive", "failed"):
-            raise ValueError("Could not stop managed Routinator")
-        assert_idle()
-        print(f"Managed Routinator stopped: {unit}", flush=True)
+        with defer_interrupts():
+            stopped = command("systemctl", "stop", unit, check=False, timeout=70)
+            if stopped.returncode and state(unit) not in ("inactive", "failed"):
+                raise ValueError("Could not stop managed Routinator")
+            assert_idle()
+            print(f"Managed Routinator stopped: {unit}", flush=True)
 
 
 def interrupt(signum, frame):
@@ -148,20 +186,27 @@ def main():
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--validation-timeout", type=int, default=1800)
     args = parser.parse_args()
-    old = signal.signal(signal.SIGTERM, interrupt)
+    old = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
         if os.geteuid() != 0:
             raise ValueError("Managed refresh requires root for transient systemd service")
         config = yaml.safe_load(args.config.read_text())
         with LOCK.open("a") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            progress("Checking previous snapshot and count history")
             result = rs.capture(args.root, config,
                                 session=lambda stage: managed_session(stage, args.validation_timeout))
+        progress("Snapshot committed")
         print(json.dumps(result, indent=2))
+    except InterruptedError as exc:
+        raise SystemExit(f"Managed RPKI refresh interrupted: {exc}; inspect current generation") from exc
+    except subprocess.CalledProcessError as exc:
+        raise SystemExit(f"Managed RPKI refresh rejected: {exc}; {exc.stderr or ''}") from exc
     except rs.ERRORS as exc:
         raise SystemExit(f"Managed RPKI refresh rejected: {exc}") from exc
     finally:
-        signal.signal(signal.SIGTERM, old)
+        for sig, handler in old.items():
+            signal.signal(sig, handler)
 
 
 if __name__ == "__main__":

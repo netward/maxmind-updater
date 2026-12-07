@@ -2,6 +2,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import subprocess
+import signal
 import sys
 import unittest
 from unittest.mock import patch, Mock
@@ -68,6 +69,39 @@ class LifecycleTests(unittest.TestCase):
              patch.object(rl.time, "sleep"):
             rl.wait_completed(Path("/tmp"), "test.service", start, 60)
             self.assertEqual(status.call_count, 2)
+
+    def test_startup_503_retried_but_unexpected_http_fails(self):
+        start = datetime.now(timezone.utc)
+        fresh = {"lastUpdateStart": start.isoformat(),
+                 "lastUpdateDone": (start+timedelta(seconds=1)).isoformat()}
+        unavailable = subprocess.CalledProcessError(22, "curl", output="503", stderr="not ready")
+        with patch.object(rl, "assert_owned"), patch.object(rl.rh, "fetch_status", side_effect=[unavailable, fresh]) as status, \
+             patch.object(rl.time, "sleep"), patch.object(rl, "progress") as log:
+            rl.wait_completed(Path("/tmp"), "test.service", start, 60)
+            self.assertEqual(status.call_count, 2)
+            self.assertEqual(status.call_args.kwargs, {"startup": True})
+            self.assertTrue(any("HTTP 503" in c.args[0] for c in log.call_args_list))
+        for code in ("403", "404", "500"):
+            error = subprocess.CalledProcessError(22, "curl", output=code, stderr="error")
+            with patch.object(rl, "assert_owned"), patch.object(rl.rh, "fetch_status", side_effect=error):
+                with self.assertRaisesRegex(ValueError, "HTTP=" + code):
+                    rl.wait_completed(Path("/tmp"), "test.service", start, 60)
+
+    def test_interrupt_still_stops_owned_unit(self):
+        with patch.object(rl, "check_config"), patch.object(rl, "assert_idle"), \
+             patch.object(rl, "wait_completed", side_effect=InterruptedError("SIGINT")), \
+             patch.object(rl, "command", return_value=Mock(returncode=0)) as cmd:
+            with self.assertRaises(InterruptedError):
+                with rl.managed_session(Path("/tmp")):
+                    self.fail("unexpected capture")
+            self.assertEqual(cmd.call_args.args[:2], ("systemctl", "stop"))
+
+    def test_deferred_signals_restore_mask(self):
+        initial = signal.pthread_sigmask(signal.SIG_BLOCK, set())
+        with rl.defer_interrupts():
+            current = signal.pthread_sigmask(signal.SIG_BLOCK, set())
+            self.assertTrue({signal.SIGINT, signal.SIGTERM} <= current)
+        self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, set()), initial)
 
 
 class ManagedCaptureTests(unittest.TestCase):

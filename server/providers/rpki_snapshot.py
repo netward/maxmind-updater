@@ -192,6 +192,8 @@ def capture(root, config, *, session=None):
                                 or rh.stamp(sample["validation_start"]) < started):
                             raise ValueError("Managed Routinator did not complete a fresh validation")
             # In managed mode, the validator and its children are already stopped.
+            if session:
+                print("[RPKI] Verifying saved VRPs after validator shutdown", flush=True)
             vrps = load_vrps(stage / "vrps.json", age)
             rh.check_export(before, after, vrps)
             if previous_done is not None and rh.stamp(after["validation_done"]) < previous_done:
