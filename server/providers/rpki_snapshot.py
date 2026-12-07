@@ -313,7 +313,22 @@ def capture(root, config, *, session=None):
             return meta
 
 
-def prune(root, config, *, dry_run=True, keep_last=3, min_age_hours=48, protect=(), now=None):
+def quarantine_record(path):
+    """Only inspect a private, flat, possibly partially deleted quarantine."""
+    st = path.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077:
+        raise ValueError(f"Unsafe snapshot quarantine: {path.name}")
+    for child in path.iterdir():
+        if child.name not in set(FILES) | {"manifest.json"}:
+            raise ValueError(f"Unknown quarantine payload: {child.name}")
+        st = child.lstat()
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
+                or st.st_nlink != 1 or st.st_mode & 0o077):
+            raise ValueError(f"Unsafe quarantine payload: {child.name}")
+
+
+def prune(root, config, *, dry_run=True, keep_last=3, min_age_hours=48, protect=(),
+          now=None, resume_prune=False):
     """Explicit private maintenance only; caller holds global updater lock.
 
     Verify every generation before deletion. Preserve current, newest,
@@ -334,8 +349,15 @@ def prune(root, config, *, dry_run=True, keep_last=3, min_age_hours=48, protect=
         active_path, active_meta, index, _ = active
         index.close()
         records = {active_path.name: active_meta}
+        quarantines = {}
         for path in sorted(directory.iterdir()):
             if path.name in (".snapshot.lock", "current.json"):
+                continue
+            if path.name.startswith(".prune-") and GEN.fullmatch(path.name[len(".prune-"):]):
+                if not resume_prune:
+                    raise ValueError("Interrupted retention; inspect with --resume-prune (dry-run)")
+                quarantine_record(path)
+                quarantines[path.name[len(".prune-"):]] = path
                 continue
             if not GEN.fullmatch(path.name):
                 raise ValueError(f"Unknown or incomplete snapshot entry: {path.name}")
@@ -345,6 +367,8 @@ def prune(root, config, *, dry_run=True, keep_last=3, min_age_hours=48, protect=
                                                   require_fresh=False, now=now)
             index.close()
             records[path.name] = meta
+        if set(quarantines) & set(records):
+            raise ValueError("Snapshot quarantine conflicts with live generation")
         protected = {active_path.name}
         for name in protect:
             if name not in records:
@@ -371,13 +395,23 @@ def prune(root, config, *, dry_run=True, keep_last=3, min_age_hours=48, protect=
                    and now > rh.stamp(records[n]["expires_at"])]
         result = {"dry_run": dry_run, "current": active_path.name,
                   "protected": sorted(protected), "targets": targets,
+                  "resume_targets": sorted(quarantines),
                   "payload_bytes": sum(item["size"] for n in targets
                                        for item in records[n]["files"].values())}
         if not dry_run:
+            for name in sorted(quarantines):
+                shutil.rmtree(quarantines[name])
+                fsync_dir(directory)
             for name in targets:
-                # A crash during recursive deletion leaves an incomplete
-                # generation; the next prune fails closed, not the current pointer.
-                shutil.rmtree(directory / name)
+                # Commit removal from the live store before deleting bytes.
+                # A crash leaves a recognizable private quarantine, not a
+                # partially destroyed live generation. Resume is explicit.
+                target = directory / (".prune-" + name)
+                if target.exists() or target.is_symlink():
+                    raise ValueError("Snapshot quarantine already exists")
+                os.rename(directory / name, target)
+                fsync_dir(directory)
+                shutil.rmtree(target)
                 fsync_dir(directory)
         return result
 
@@ -391,8 +425,10 @@ def main():
     parser.add_argument("--keep-last", type=int, default=3)
     parser.add_argument("--min-age-hours", type=int, default=48)
     parser.add_argument("--protect-generation", action="append", default=[])
+    parser.add_argument("--resume-prune", action="store_true",
+                        help="Include interrupted retention quarantines in plan")
     args = parser.parse_args()
-    if args.action != "prune" and (args.apply or args.protect_generation or args.keep_last != 3 or args.min_age_hours != 48):
+    if args.action != "prune" and (args.apply or args.resume_prune or args.protect_generation or args.keep_last != 3 or args.min_age_hours != 48):
         parser.error("Retention options require prune")
     try:
         config = yaml.safe_load(args.config.read_text())
@@ -405,7 +441,8 @@ def main():
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 print(json.dumps(prune(args.root, config, dry_run=not args.apply,
                                        keep_last=args.keep_last, min_age_hours=args.min_age_hours,
-                                       protect=args.protect_generation), indent=2))
+                                       protect=args.protect_generation,
+                                       resume_prune=args.resume_prune), indent=2))
         else:
             with leased_snapshot(args.root, config) as (_, meta, _, health):
                 print(json.dumps({"manifest": meta, "health": health}, indent=2))
