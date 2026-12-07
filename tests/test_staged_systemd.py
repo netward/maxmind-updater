@@ -31,6 +31,21 @@ class StagedSystemdTests(unittest.TestCase):
         for path in ("deploy/install-server.sh", "deploy/server.sh", "server/bin/update-all.sh"):
             subprocess.run(["bash", "-n", str(ROOT / path)], check=True)
 
+    def test_offline_systemd_rehearsal_is_isolated(self):
+        path = ROOT / "scripts/test-staged-systemd.sh"
+        subprocess.run(["bash", "-n", str(path)], check=True)
+        script = path.read_text()
+        for required in ("PrivateNetwork=yes", "--service-type=oneshot",
+                         "TimeoutStartSec=10min", "UMask=0077",
+                         '--base "$BASE" --root "$ROOT" --mode candidate',
+                         'Not an isolated snapshot root',
+                         'Not an already accepted candidate',
+                         'Systemd offline activation rehearsal: PASS'):
+            self.assertIn(required, script)
+        for forbidden in ("systemctl enable", "systemctl start", "daemon-reload",
+                          "install-server.sh", "rpki_pipeline.py"):
+            self.assertNotIn(forbidden, script)
+
     def test_inline_stage_default_is_preserved(self):
         script = (ROOT / "server/bin/update-all.sh").read_text()
         self.assertIn('if [[ "\u0024{MMU_GEODB_SEPARATE_STAGE:-false}" == false ]]; then', script)
