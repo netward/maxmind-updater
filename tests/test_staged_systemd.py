@@ -141,3 +141,31 @@ class StagedSystemdTests(unittest.TestCase):
                         self.assertIn("--root\n/root/mmu-private-candidates\n", result.stdout)
                     else:
                         self.assertEqual(result.stdout, "")
+
+    def test_rpki_retention_units_opt_in_offline_and_bounded(self):
+        service = (ROOT / "deploy/systemd/mmu-rpki-retention.service").read_text()
+        timer = (ROOT / "deploy/systemd/mmu-rpki-retention.timer").read_text()
+        command = next(line for line in service.splitlines() if line.startswith("ExecStart="))
+        self.assertEqual(command, "ExecStart=/usr/bin/python3 -u /opt/maxmind-updater/providers/rpki_snapshot.py prune "
+                         "--root /root/mmu-private-candidates --config /opt/maxmind-updater/config.yaml "
+                         "--keep-last 3 --min-age-hours 48 --apply")
+        for value in ("Type=oneshot", "TimeoutStartSec=30min", "TimeoutStopSec=90s",
+                      "UMask=0077", "PrivateNetwork=yes", "StateDirectory=mmu-rpki-retention",
+                      "StateDirectoryMode=0700", "Environment=TMPDIR=/var/lib/mmu-rpki-retention",
+                      "After=maxmind-updater.service mmu-private-cycle.service"):
+            self.assertIn(value, service)
+        for value in ("[Install]", "OnSuccess=", "Wants=", "Requires=", "Conflicts=",
+                      "--resume-prune", "ExecStartPre=", "ExecStartPost=", "Restart="):
+            self.assertNotIn(value, service)
+        for value in ("OnCalendar=*-*-* 08:15:00 UTC", "Persistent=false",
+                      "Unit=mmu-rpki-retention.service", "WantedBy=timers.target"):
+            self.assertIn(value, timer)
+        install = (ROOT / "deploy/install-server.sh").read_text()
+        remove = (ROOT / "deploy/server.sh").read_text()
+        for name in ("mmu-rpki-retention.service", "mmu-rpki-retention.timer"):
+            self.assertEqual(install.count(name), 2)
+            self.assertIn(name, remove)
+        self.assertNotIn("systemctl enable --now mmu-rpki-retention", install)
+        self.assertNotIn("systemctl start mmu-rpki-retention", install)
+        self.assertIn("systemctl disable --now mmu-rpki-retention.timer", remove)
+        self.assertIn("systemctl stop mmu-rpki-retention.service", remove)
