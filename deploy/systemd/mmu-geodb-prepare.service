@@ -7,6 +7,7 @@ Type=oneshot
 WorkingDirectory=/opt/maxmind-updater
 Environment=MMU_GEODB_MODE=maxmind
 EnvironmentFile=-/opt/maxmind-updater/geodb-stage.env
-ExecStart=/usr/bin/python3 -u /opt/maxmind-updater/providers/staged_publication.py prepare --mode ${MMU_GEODB_MODE}
-TimeoutStartSec=45min
+ExecStart=/usr/bin/python3 -u /opt/maxmind-updater/providers/rpki_pipeline.py --mode ${MMU_GEODB_MODE}
+TimeoutStartSec=90min
+TimeoutStopSec=90s
 UMask=0077
