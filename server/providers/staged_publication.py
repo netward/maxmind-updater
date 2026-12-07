@@ -256,7 +256,7 @@ def prepare(base, root, config, mode, builder=None):
                     if generation is None:
                         raise ValueError("Missing provider generation")
                     with ExitStack() as stack:
-                        if config["candidate_build"].get("rpki_source") == "routinator_snapshot":
+                        if config.get("candidate_build", {}).get("rpki_source") == "routinator_snapshot":
                             from rpki_snapshot import leased_snapshot
                             _, snapshot, vrps, health = stack.enter_context(leased_snapshot(root, config))
                             dat = pp.verify_candidate(bundle, base, config, builder, None, generation, vrps=vrps)
@@ -295,7 +295,7 @@ def candidate_lease(root, config, meta, stage, baseline=None, candidate=None):
         evidence, generation = current_generation(directory)
         if generation is None or generation != meta["generation"] or freshness(generation, config):
             raise ValueError("Prepared provider generation changed or expired")
-        if config["candidate_build"].get("rpki_source") == "routinator_snapshot":
+        if config.get("candidate_build", {}).get("rpki_source") == "routinator_snapshot":
             from rpki_snapshot import leased_snapshot
             prepared = meta["rpki_snapshot"]
             accepted = meta["rpki_health"]
