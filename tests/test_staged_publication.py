@@ -163,6 +163,39 @@ class StagedTests(unittest.TestCase):
             sp.activate(self.root, self.root, CONFIG, "auto")
         self.assertFalse((self.root / "publication").exists())
 
+    def test_candidate_pins_verified_baseline_without_selecting_it(self):
+        meta = self.candidate_archive()
+        with patch.object(sp, "candidate_lease", return_value=nullcontext()):
+            result = sp.activate(self.root, self.root, CONFIG, "candidate")
+        channel = self.root / "publication"
+        baseline = meta["files"][sp.NAMES["maxmind"]]["sha256"]
+        self.assertEqual(result["sha256"], sp.pp.sha256(self.trial))
+        self.assertEqual(json.loads((channel / "baseline-pin.json").read_text())["sha256"], baseline)
+        self.assertEqual(sp.pp.sha256(channel / "releases" / baseline / "geoip.dat"), baseline)
+        self.assertEqual(sp.pp.sha256(channel / "geoip.dat"), result["sha256"])
+        self.assertFalse((channel / "geoip.dat.bak").exists())
+        before = (channel / "latest.json").read_bytes()
+        with patch.object(sp, "candidate_lease", return_value=nullcontext()), \
+             patch.object(sp.pp, "select_and_publish", wraps=sp.pp.select_and_publish) as publish:
+            sp.activate(self.root, self.root, CONFIG, "candidate")
+            publish.assert_called_once()
+        self.assertEqual((channel / "latest.json").read_bytes(), before)
+
+    def test_corrupt_pinned_baseline_blocks_candidate_without_fallback(self):
+        meta = self.candidate_archive()
+        with patch.object(sp, "candidate_lease", return_value=nullcontext()):
+            sp.activate(self.root, self.root, CONFIG, "candidate")
+        channel = self.root / "publication"
+        baseline = meta["files"][sp.NAMES["maxmind"]]["sha256"]
+        (channel / "releases" / baseline / "geoip.dat").write_bytes(b"damaged")
+        before = (channel / "latest.json").read_bytes()
+        with patch.object(sp, "candidate_lease", return_value=nullcontext()), \
+             patch.object(sp.pp, "select_and_publish", wraps=sp.pp.select_and_publish) as publish:
+            with self.assertRaisesRegex(ValueError, "Invalid private release"):
+                sp.activate(self.root, self.root, CONFIG, "auto")
+            publish.assert_not_called()
+        self.assertEqual((channel / "latest.json").read_bytes(), before)
+
     def test_auto_does_not_retry_commit_failure(self):
         self.candidate_archive()
         with patch.object(sp, "candidate_lease", return_value=nullcontext()), \
