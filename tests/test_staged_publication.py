@@ -141,6 +141,44 @@ class StagedTests(unittest.TestCase):
         self.assertEqual(runner.verify_active(fallback, sp.pp.sha256(self.base))["sha256"],
                          sp.pp.sha256(self.base))
 
+    def test_already_active_acceptance_never_reactivates_original(self):
+        spec = importlib.util.spec_from_file_location(
+            "offline_acceptance_existing", Path(__file__).resolve().parents[1] /
+            "scripts/test-offline-activation.py")
+        runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runner)
+        config = deepcopy(CONFIG)
+        config.setdefault("candidate_build", {})["rpki_source"] = "routinator_snapshot"
+        self.report.write_text(json.dumps({"rpki": {"vrp_sha256": "test"},
+                                          "coverage": {tag: {} for tag in config["groups"]}}))
+        self.candidate_archive()
+        root = self.root / "installed"
+        root.mkdir(mode=0o700)
+        shutil.copy2(self.root / sp.ARCHIVE, root / sp.ARCHIVE)
+        with patch.object(sp, "candidate_lease", return_value=nullcontext()):
+            sp.activate(self.root, root, config, "candidate")
+        archive_sha = sp.pp.sha256(root / sp.ARCHIVE)
+        before = (root / "publication/latest.json").read_bytes()
+        original = sp.activate
+
+        def activate(base, path, *args, **kwargs):
+            if path == root:
+                raise AssertionError("Original channel must not be activated")
+            return original(base, path, *args, **kwargs)
+
+        with patch.object(runner.rl, "assert_idle"), \
+             patch.object(sp, "require_candidate"), \
+             patch.object(sp, "activate", side_effect=activate):
+            with self.assertRaisesRegex(ValueError, "requires reviewed archive"):
+                runner.run(self.root, root, config, already_active=True)
+            with self.assertRaisesRegex(ValueError, "archive changed"):
+                runner.run(self.root, root, config, already_active=True, expected_archive="0" * 64)
+            fallback = runner.run(self.root, root, config, already_active=True,
+                                  expected_archive=archive_sha)
+        self.assertEqual((root / "publication/latest.json").read_bytes(), before)
+        self.assertEqual(runner.verify_active(fallback, sp.pp.sha256(self.base))["sha256"],
+                         sp.pp.sha256(self.base))
+
     def test_changed_or_expired_inputs_fail_even_in_auto(self):
         self.prepare_base()
         with patch.object(sp, "inputs", return_value={"config": "different"}):
