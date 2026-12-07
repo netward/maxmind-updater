@@ -251,22 +251,39 @@ def capture(root, config, *, session=None):
         with tempfile.TemporaryDirectory(prefix=".capture-", dir=directory) as tmp:
             stage = Path(tmp)
             with (session(stage) if session else nullcontext(None)) as started:
-                before_raw = rh.fetch_status(stage)
-                observed_before = datetime.now(timezone.utc)
-                before = rh.check_status(before_raw, options, age, previous, observed_before)
-                (stage / "status.json").unlink(missing_ok=True)
-                write_json(stage / "status-before.json", before_raw)
-                download_vrps(stage / "vrps.json")
-                after_raw = rh.fetch_status(stage)
-                observed_after = datetime.now(timezone.utc)
-                after = rh.check_status(after_raw, options, age, previous, observed_after)
-                if started is not None:
-                    if not network_cycle(before_raw) or not network_cycle(after_raw):
-                        raise ValueError("Managed Routinator returned cache-only validation")
-                    print("[RPKI] Repository update summary: " + json.dumps(repository_summary(after_raw), sort_keys=True), flush=True)
-                    for sample in (before, after):
-                        if rh.stamp(sample["validation_done"]) < started:
-                            raise ValueError("Managed Routinator did not complete a fresh validation")
+                attempts = 3 if started is not None else 1
+                for attempt in range(1, attempts + 1):
+                    before_raw = rh.fetch_status(stage)
+                    observed_before = datetime.now(timezone.utc)
+                    before = rh.check_status(before_raw, options, age, previous, observed_before)
+                    (stage / "status.json").unlink(missing_ok=True)
+                    write_json(stage / "status-before.json", before_raw)
+                    download_vrps(stage / "vrps.json")
+                    after_raw = rh.fetch_status(stage)
+                    observed_after = datetime.now(timezone.utc)
+                    after = rh.check_status(after_raw, options, age, previous, observed_after)
+                    if started is not None:
+                        if not network_cycle(before_raw) or not network_cycle(after_raw):
+                            raise ValueError("Managed Routinator returned cache-only validation")
+                        print("[RPKI] Repository update summary: " + json.dumps(repository_summary(after_raw), sort_keys=True), flush=True)
+                        for sample in (before, after):
+                            if rh.stamp(sample["validation_done"]) < started:
+                                raise ValueError("Managed Routinator did not complete a fresh validation")
+                    if rh.same_completed_validation(before, after):
+                        break
+                    fields = [key for key in ("version", "serial", "validation_done", "counts", "tals")
+                              if before[key] != after[key]]
+                    print(f"[RPKI] Inconsistent export attempt {attempt}/{attempts}; "
+                          f"changed fields: {', '.join(fields)}; "
+                          f"serial {before['serial']} -> {after['serial']}; "
+                          f"completed {before['validation_done']} -> {after['validation_done']}",
+                          flush=True)
+                    if attempt == attempts:
+                        raise ValueError("Routinator validation changed during VRP download; retry")
+                    # Discard the whole sample set. Retry while the same managed
+                    # validator is alive, without parsing VRPs or changing gates.
+                    for name in ("status-before.json", "status.json", "vrps.json"):
+                        (stage / name).unlink(missing_ok=True)
             # In managed mode, the validator and its children are already stopped.
             if session:
                 print("[RPKI] Verifying saved VRPs after validator shutdown", flush=True)
