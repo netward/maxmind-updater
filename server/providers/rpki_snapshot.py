@@ -13,13 +13,14 @@ import json
 import os
 import re
 import stat
+import sqlite3
 import subprocess
 import tempfile
 import uuid
 
 import yaml
 import routinator_health as rh
-from rpki_guard import load_vrps
+from rpki_disk import build as build_index, DiskVRPs
 from private_publication import private_root, LOCK
 from sync_providers import regular, read_json, write_json, fsync_dir
 from import_evidence import checksum
@@ -27,8 +28,9 @@ from fetch_providers import private_dir, ProviderError
 
 GEN = re.compile(r"generation-[0-9a-f]{32}")
 FILES = {"vrps.json": 256 * 1024**2, "status-before.json": 16 * 1024**2,
-         "status.json": 16 * 1024**2, "health.json": 128 * 1024}
-ERRORS = (ValueError, KeyError, TypeError, OSError, ProviderError, subprocess.SubprocessError)
+         "status.json": 16 * 1024**2, "health.json": 128 * 1024,
+         "vrps.sqlite3": 512 * 1024**2}
+ERRORS = (ValueError, KeyError, TypeError, OSError, ProviderError, subprocess.SubprocessError, sqlite3.Error)
 
 
 def policy(config):
@@ -62,6 +64,8 @@ def record(path, limit):
 def content_digest(vrps):
     """Hash effective VRP authorization tuples, ignoring order, duplicates,
     export timestamps and dominated maxLength entries for the same prefix/ASN."""
+    if isinstance(vrps, DiskVRPs):
+        return vrps.effective_sha256
     h = hashlib.sha256(b"mmu-effective-vrp-v1\n")
     for family in (4, 6):
         for length, table in sorted(vrps.tables[family].items()):
@@ -95,7 +99,7 @@ def current(directory, config, *, require_fresh=True, now=None):
     record(pointer, 128 * 1024)
     ptr = read_json(pointer)
     name = ptr["generation"]
-    if ptr.get("schema_version") != 1 or not isinstance(name, str) or not GEN.fullmatch(name):
+    if ptr.get("schema_version") != 2 or not isinstance(name, str) or not GEN.fullmatch(name):
         raise ValueError("Invalid RPKI snapshot pointer")
     path = directory / name
     if path.is_symlink() or not path.is_dir():
@@ -105,7 +109,7 @@ def current(directory, config, *, require_fresh=True, now=None):
     if record(manifest_path, 128 * 1024)["sha256"] != ptr["manifest_sha256"]:
         raise ValueError("RPKI snapshot manifest checksum mismatch")
     meta = read_json(manifest_path)
-    if (meta.get("schema_version") != 1 or meta.get("generation") != name
+    if (meta.get("schema_version") != 2 or meta.get("generation") != name
             or meta.get("source") != "routinator_http" or set(meta["files"]) != set(FILES)
             or set(p.name for p in path.iterdir()) != set(FILES) | {"manifest.json"}):
         raise ValueError("Invalid RPKI generation layout")
@@ -128,26 +132,34 @@ def current(directory, config, *, require_fresh=True, now=None):
         raise ValueError("Invalid snapshot observation times")
     before = rh.check_status(before_raw, stored_options, stored_age, previous, before_at)
     after = rh.check_status(after_raw, stored_options, stored_age, previous, after_at)
-    vrps = load_vrps(path / "vrps.json", stored_age, captured)
-    rh.check_export(before, after, vrps)
-    health = read_json(path / "health.json")
-    if health != dict(after, schema_version=1, vrp_sha256=vrps.digest):
-        raise ValueError("RPKI snapshot health provenance mismatch")
-    if meta["vrp_sha256"] != vrps.digest or meta["vrp_content_sha256"] != content_digest(vrps):
-        raise ValueError("RPKI snapshot VRP digest mismatch")
-    start = rh.stamp(after["validation_start"])
-    expires = start + timedelta(hours=stored_age)
-    if rh.stamp(meta["expires_at"]) != expires:
-        raise ValueError("Invalid RPKI snapshot expiry")
-    if captured > expires:
-        raise ValueError("RPKI snapshot expired before capture")
-    if require_fresh:
-        if now > min(expires, start + timedelta(hours=age)):
-            raise ValueError("RPKI snapshot expired")
-        # A stricter current configuration must not be bypassed by saved metadata.
-        rh.check_status(before_raw, options, age, previous, before_at)
-        rh.check_status(after_raw, options, age, previous, after_at)
-    return path, meta, vrps, health
+    vrps = DiskVRPs(path / "vrps.sqlite3")
+    try:
+        if vrps.digest != meta["files"]["vrps.json"]["sha256"]:
+            raise ValueError("VRP index source checksum mismatch")
+        if not 0 <= captured.timestamp() - vrps.generated <= stored_age * 3600:
+            raise ValueError("Invalid indexed VRP age")
+        rh.check_export(before, after, vrps)
+        health = read_json(path / "health.json")
+        if health != dict(after, schema_version=1, vrp_sha256=vrps.digest):
+            raise ValueError("RPKI snapshot health provenance mismatch")
+        if meta["vrp_sha256"] != vrps.digest or meta["vrp_content_sha256"] != content_digest(vrps):
+            raise ValueError("RPKI snapshot VRP digest mismatch")
+        start = rh.stamp(after["validation_start"])
+        expires = start + timedelta(hours=stored_age)
+        if rh.stamp(meta["expires_at"]) != expires:
+            raise ValueError("Invalid RPKI snapshot expiry")
+        if captured > expires:
+            raise ValueError("RPKI snapshot expired before capture")
+        if require_fresh:
+            if now > min(expires, start + timedelta(hours=age)):
+                raise ValueError("RPKI snapshot expired")
+            # A stricter current configuration must not be bypassed by saved metadata.
+            rh.check_status(before_raw, options, age, previous, before_at)
+            rh.check_status(after_raw, options, age, previous, after_at)
+        return path, meta, vrps, health
+    except BaseException:
+        vrps.close()
+        raise
 
 
 @contextmanager
@@ -157,7 +169,10 @@ def leased_snapshot(root, config):
         result = current(directory, config)
         if result is None:
             raise ValueError("No accepted RPKI snapshot")
-        yield result
+        try:
+            yield result
+        finally:
+            result[2].close()
 
 
 def capture(root, config, *, session=None):
@@ -173,6 +188,8 @@ def capture(root, config, *, session=None):
         previous = old[3]["counts"] if old else rh.previous_counts(Path(root))
         previous_done = rh.stamp(old[3]["validation_done"]) if old else None
         # Do not keep the previous full VRP index resident during the next capture.
+        if old:
+            old[2].close()
         del old
         with tempfile.TemporaryDirectory(prefix=".capture-", dir=directory) as tmp:
             stage = Path(tmp)
@@ -188,19 +205,25 @@ def capture(root, config, *, session=None):
                 after = rh.check_status(after_raw, options, age, previous, observed_after)
                 if started is not None:
                     for sample in (before, after):
-                        if (sample["validation_state"] != "completed"
-                                or rh.stamp(sample["validation_start"]) < started):
+                        if rh.stamp(sample["validation_done"]) < started:
                             raise ValueError("Managed Routinator did not complete a fresh validation")
             # In managed mode, the validator and its children are already stopped.
             if session:
                 print("[RPKI] Verifying saved VRPs after validator shutdown", flush=True)
-            vrps = load_vrps(stage / "vrps.json", age)
-            rh.check_export(before, after, vrps)
+            build_index(stage / "vrps.json", stage / "vrps.sqlite3", age)
+            vrps = DiskVRPs(stage / "vrps.sqlite3")
+            try:
+                rh.check_export(before, after, vrps)
+                if started is not None and vrps.generated < int(started.timestamp()):
+                    raise ValueError("Managed Routinator did not complete a fresh validation")
+                digest, effective = vrps.digest, content_digest(vrps)
+            finally:
+                vrps.close()
             if previous_done is not None and rh.stamp(after["validation_done"]) < previous_done:
                 raise ValueError("RPKI completed validation moved backwards")
             (stage / "status.json").unlink(missing_ok=True)
             write_json(stage / "status.json", after_raw)
-            write_json(stage / "health.json", dict(after, schema_version=1, vrp_sha256=vrps.digest))
+            write_json(stage / "health.json", dict(after, schema_version=1, vrp_sha256=digest))
             with (stage / "vrps.json").open("rb") as handle:
                 os.fsync(handle.fileno())
             name = "generation-" + uuid.uuid4().hex
@@ -208,11 +231,11 @@ def capture(root, config, *, session=None):
             expires = rh.stamp(after["validation_start"]) + timedelta(hours=age)
             if captured > expires:
                 raise ValueError("RPKI snapshot expired during capture")
-            meta = {"schema_version": 1, "source": "routinator_http", "generation": name,
+            meta = {"schema_version": 2, "source": "routinator_http", "generation": name,
                     "captured_at": captured.isoformat(), "expires_at": expires.isoformat(),
                     "observed_before": observed_before.isoformat(), "observed_after": observed_after.isoformat(),
                     "health_policy": options, "max_age_hours": age, "previous_counts": previous,
-                    "vrp_sha256": vrps.digest, "vrp_content_sha256": content_digest(vrps),
+                    "vrp_sha256": digest, "vrp_content_sha256": effective,
                     "files": {n: record(stage / n, limit) for n, limit in FILES.items()}}
             write_json(stage / "manifest.json", meta)
             fsync_dir(stage)
@@ -223,7 +246,7 @@ def capture(root, config, *, session=None):
             # unreferenced generation may remain for future retention.
             with tempfile.TemporaryDirectory(prefix=".pointer-", dir=directory) as p:
                 ptr = Path(p) / "current.json"
-                write_json(ptr, {"schema_version": 1, "generation": name,
+                write_json(ptr, {"schema_version": 2, "generation": name,
                                  "manifest_sha256": checksum(target / "manifest.json")})
                 os.replace(ptr, directory / "current.json")
                 fsync_dir(directory)
