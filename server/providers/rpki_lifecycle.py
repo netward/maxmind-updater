@@ -187,9 +187,11 @@ def defer_interrupts():
 
 
 @contextmanager
-def managed_session(stage, timeout=1800):
+def managed_session(stage, timeout=1800, *, validation_threads=None):
     if type(timeout) is not int or not 60 <= timeout <= 3600:
         raise ValueError("Validation timeout must be 60..3600 seconds")
+    if validation_threads is not None and (type(validation_threads) is not int or validation_threads not in (1, 2)):
+        raise ValueError("Experimental validation thread override must be 1 or 2")
     check_config()
     assert_idle()
     unit = "mmu-routinator-session-" + uuid.uuid4().hex + ".service"
@@ -197,7 +199,11 @@ def managed_session(stage, timeout=1800):
     args = ["systemd-run", "--quiet", "--collect", "--unit=" + unit,
             "--service-type=exec", "--property=RuntimeMaxSec=" + str(timeout + 300) + "s"]
     args.extend("--property=" + p for p in HARDENING)
-    args.extend(["/usr/bin/routinator", "--config=" + str(CONFIG), "--syslog", "server"])
+    args.extend(["/usr/bin/routinator", "--config=" + str(CONFIG), "--syslog"])
+    if validation_threads is not None:
+        args.append("--validation-threads=" + str(validation_threads))
+        progress(f"Experimental validation thread override: {validation_threads}")
+    args.append("server")
     print(f"Starting managed Routinator: {unit}", flush=True)
     try:
         with defer_interrupts():
@@ -227,6 +233,8 @@ def main():
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--validation-timeout", type=int, default=1800)
+    parser.add_argument("--validation-threads", type=int, choices=(1, 2),
+                        help="Override threads for this transient capture only")
     args = parser.parse_args()
     old = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
@@ -237,7 +245,8 @@ def main():
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             progress("Checking previous snapshot and count history")
             result = rs.capture(args.root, config,
-                                session=lambda stage: managed_session(stage, args.validation_timeout))
+                                session=lambda stage: managed_session(stage, args.validation_timeout,
+                                                                      validation_threads=args.validation_threads))
         progress("Snapshot committed")
         print(json.dumps(result, indent=2))
     except InterruptedError as exc:
