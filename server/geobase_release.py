@@ -215,7 +215,8 @@ def _json_bytes(value: dict) -> bytes:
     return (json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
 
 
-def publish(dat: Path, output_path: Path, config: dict, report_path: Path) -> dict:
+def publish(dat: Path, output_path: Path, config: dict, report_path: Path,
+            *, strict_reuse=False, checkpoint=lambda _: None) -> dict:
     """Commit an immutable release; update flat compatibility paths last."""
     if output_path.name != "geoip.dat" or not output_path.is_absolute():
         raise ReleaseError("Output must be an absolute path ending in geoip.dat")
@@ -253,6 +254,17 @@ def publish(dat: Path, output_path: Path, config: dict, report_path: Path) -> di
         manifest = json.loads((release_dir / "manifest.json").read_text(encoding="utf-8"))
         if manifest.get("sha256") != checksum:
             raise ReleaseError("Existing release manifest mismatch")
+        if strict_reuse:
+            # Independent retry must not record a damaged immutable report
+            # or inconsistent manifest as a successful fresh build.
+            required = {"geoip.dat", "geoip.dat.sha256", "manifest.json", "report.json"}
+            if ({p.name for p in release_dir.iterdir()} != required or
+                    (release_dir / "geoip.dat.sha256").read_bytes() != (checksum + "\n").encode() or
+                    (release_dir / "report.json").read_bytes() != report_path.read_bytes() or
+                    manifest.get("size_bytes") != dat.stat().st_size or
+                    manifest.get("groups") != validation["counts"] or
+                    manifest.get("tags") != sorted(validation["dat_groups"])):
+                raise ReleaseError("Existing immutable release metadata or report differs")
     else:
         now = datetime.now(timezone.utc).isoformat()
         manifest = {
@@ -275,6 +287,7 @@ def publish(dat: Path, output_path: Path, config: dict, report_path: Path) -> di
             _atomic_write(stage / "manifest.json", _json_bytes(manifest))
             _atomic_copy(report_path, stage / "report.json")
             os.chmod(stage, 0o755)
+            checkpoint("immutable-staged")
             os.replace(stage, release_dir)
         finally:
             if stage.exists():
@@ -287,6 +300,7 @@ def publish(dat: Path, output_path: Path, config: dict, report_path: Path) -> di
         if output_path.exists():
             _atomic_copy(output_path, output_path.with_name("geoip.dat.bak"))
         _atomic_copy(release_dir / "geoip.dat", output_path)
+    checkpoint("flat-dat")
     if config.get("build", {}).get("write_sha256", True):
         _atomic_write(root / "geoip.dat.sha256", (checksum + "\n").encode())
     if config.get("build", {}).get("write_version_json", True):

@@ -6,6 +6,9 @@ from copy import deepcopy
 import hashlib
 import json
 import os
+import re
+import shutil
+import stat
 from pathlib import Path
 import subprocess
 import sys
@@ -115,15 +118,28 @@ def output_snapshot(config, kind):
     return hashes
 
 
-def run_cached(base, config, kind, inputs, build, *, state_name=None):
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def run_cached(base, config, kind, inputs, build, *, state_name=None,
+               checkpoint=lambda _: None):
     state_name = state_name or f"build-cache-{kind}.json"
     if state_name not in (f"build-cache-{kind}.json", "build-cache-maxmind-baseline.json"):
         raise ValueError("Invalid cache namespace")
+    independent = state_name == "build-cache-maxmind-baseline.json"
     if not enabled(config):
         # Remove stale metadata before a forced/disabled build. Never let a
         # subsequent enabled run reuse a record from before this publication.
         state = base / "work" / state_name
         state.unlink(missing_ok=True)
+        if independent and state.parent.is_dir():
+            sync_directory(state.parent)
+        checkpoint("invalidated")
         print(f"Build cache {kind}: disabled or forced; rebuilding", flush=True)
         build()
         return True
@@ -142,12 +158,19 @@ def run_cached(base, config, kind, inputs, build, *, state_name=None):
     print(f"Build cache {kind}: miss; rebuilding", flush=True)
     # Do not retain an old success record through a failed build.
     state.unlink(missing_ok=True)
+    if independent:
+        sync_directory(work)
+    checkpoint("invalidated")
     build()
     hashes = output_snapshot(config, kind)
     if fingerprint(config, kind, inputs) != mark:
         raise ValueError("Build inputs changed during publication; cache not recorded")
+    checkpoint("before-cache")
     _atomic_write(state, _json_bytes({"schema_version": 1,
                                      "fingerprint": mark, "outputs": hashes}))
+    if independent:
+        sync_directory(work)
+    checkpoint("after-cache")
     return True
 
 
@@ -160,7 +183,49 @@ def run_geoip(base, config):
     return run_cached(base, config, "geoip", geoip_inputs(base, config), build)
 
 
-def run_independent_geoip(source_base, config, workspace, *, builder=BUILDER):
+def validate_independent_tree(workspace):
+    """Only private, exclusively owned ordinary filesystem entries."""
+    for path in workspace.rglob("*"):
+        st = path.lstat()
+        if (st.st_uid != os.geteuid() or
+                not (stat.S_ISDIR(st.st_mode) or
+                     (stat.S_ISREG(st.st_mode) and st.st_nlink == 1))):
+            raise ValueError(f"Unsafe baseline workspace entry: {path}")
+
+
+def clear_independent_scratch(workspace):
+    """Remove only known temporary artifacts of the independent writer.
+
+    The caller has exclusive ownership, has checked the whole tree and
+    has established that no previous converter process can still write.
+    Never remove a digest-named immutable directory or a committed file.
+    """
+    rules = (
+        (workspace / "geobase/releases", r"\.release-[a-z0-9_]{8}", True),
+        (workspace / "geobase", r"\.(?:geoip\.dat(?:\.bak|\.sha256)?|version\.json|latest\.json)\.[a-z0-9_]{8}", False),
+        (workspace / "work", r"\.build-cache-maxmind-baseline\.json\.[a-z0-9_]{8}", False),
+    )
+    for parent, pattern, is_directory in rules:
+        if not parent.exists():
+            continue
+        if not directory(parent):
+            raise ValueError(f"Unsafe scratch parent: {parent}")
+        for path in parent.iterdir():
+            if not re.fullmatch(pattern, path.name):
+                continue
+            if is_directory:
+                if not directory(path):
+                    raise ValueError(f"Unsafe release scratch: {path}")
+                shutil.rmtree(path)
+            else:
+                if not regular(path):
+                    raise ValueError(f"Unsafe atomic scratch: {path}")
+                path.unlink()
+            sync_directory(parent)
+
+
+def run_independent_geoip(source_base, config, workspace, *, builder=BUILDER,
+                          checkpoint=lambda _: None):
     """Checkout-only independent MaxMind build/cache; caller holds global lock.
 
     Never selects the active public release or seeds from an arbitrary public
@@ -184,9 +249,8 @@ def run_independent_geoip(source_base, config, workspace, *, builder=BUILDER):
         raise ValueError("Independent baseline requires MaxMind Country CSV")
     # Reject redirected work/output paths, including descendants. The workspace
     # is trusted and exclusively held; no concurrent uncoordinated writers.
-    for path in workspace.rglob("*"):
-        if path.is_symlink() or not (directory(path) or regular(path)):
-            raise ValueError(f"Unsafe baseline workspace entry: {path}")
+    validate_independent_tree(workspace)
+    clear_independent_scratch(workspace)
     local = deepcopy(config)
     local["paths"]["output_geoip_path"] = str(workspace / "geobase/geoip.dat")
     inputs = geoip_inputs(source_base, local)
@@ -196,11 +260,21 @@ def run_independent_geoip(source_base, config, workspace, *, builder=BUILDER):
     def build():
         require_space(local, "before independent GeoIP generation",
                       [(generated, 0), (workspace / "geobase", 0)])
+        # Intermediates are disposable and must not be mixed with a
+        # previous killed generation (including .text.mmu-old).
+        if generated.exists():
+            if not directory(generated):
+                raise ValueError("Unsafe generated directory")
+            shutil.rmtree(generated)
+            sync_directory(workspace)
         generate(source_base, local, generated)
-        build_geoip(source_base, local, generated, builder)
+        checkpoint("asn-generated")
+        build_geoip(source_base, local, generated, builder,
+                    strict_reuse=True, checkpoint=checkpoint)
 
     rebuilt = run_cached(workspace, local, "geoip", inputs, build,
-                         state_name="build-cache-maxmind-baseline.json")
+                         state_name="build-cache-maxmind-baseline.json",
+                         checkpoint=checkpoint)
     return {"rebuilt": rebuilt,
             "sha256": output_snapshot(local, "geoip")["geoip.dat"]}
 
