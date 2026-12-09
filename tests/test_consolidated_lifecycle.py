@@ -62,14 +62,16 @@ class ConsolidatedLifecycleTests(unittest.TestCase):
                 life.refresh(f.config, f.store, f.surrogate, f.source, f.source_config)
             build.assert_not_called()
 
-    def test_active_maxmind_new_digest_fails_before_public_write(self):
+    def test_active_maxmind_new_digest_uses_durable_handoff(self):
         f = self.f
         life.fallback(f.config, f.store, f.surrogate)
-        before = fixtures.fixtures.fixture.files(f.root)
-        with self.assertRaisesRegex(ValueError, "handoff not implemented"):
-            self.refresh(eligible=False)
-        self.assertEqual(fixtures.fixtures.fixture.files(f.root), before)
-        self.assertEqual(life.baseline.inspect(f.config, f.store), f.pin)
+        result = self.refresh(eligible=False)
+        self.assertTrue(result["rotation"]["changed"])
+        self.assertEqual(result["rotation"]["new"], f.new)
+        self.assertEqual(result["decision"]["to"], f.new)
+        self.assertFalse(result["decision"]["changed"])
+        self.assertEqual(life.baseline.inspect(f.config, f.store)["sha256"], f.new)
+        self.assertEqual(life.rb.output_snapshot(f.config, "geoip")["geoip.dat"], f.new)
 
     def test_conflicting_lifecycle_transactions_fail_before_recovery(self):
         f = self.f

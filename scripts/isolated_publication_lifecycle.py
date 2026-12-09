@@ -8,6 +8,7 @@ from pathlib import Path
 import time
 
 import rehearse_pin_rotation as rotation
+import active_baseline_handoff as handoff
 import release_retention as retention
 from build_cache import (BUILDER, enabled, fingerprint, geoip_inputs,
                          run_independent_geoip)
@@ -27,19 +28,21 @@ def startup(config, store):
     phases = [name for name in (journal.PREPARING, journal.PENDING, journal.DONE)
               if rb.present(root / name)]
     deletion = retention.deletion_pending(root)
-    if len(phases) > 1 or (phases and deletion):
+    pending_handoff = retention.handoff_pending(root)
+    if len(phases) > 1 or (deletion and (phases or pending_handoff)):
         raise ValueError("Conflicting lifecycle transactions")
     start = time.monotonic()
     # A pending publication may contain mixed endpoints: recover it first.
     # A pending deletion has coherent endpoints and must not start pruning
     # unrelated releases when the controller is trying to fall back.
+    handoff_result = handoff.recover(config, store) if pending_handoff else None
     removed = retention.recover_pending(config) if deletion else 0
     result = journal.recover(config)
     pin = baseline.inspect(config, store)
     if retention.protected_baseline(root) != pin["sha256"]:
         raise ValueError("Startup pin verification failed")
     retention.assert_no_deletion(root)
-    return {"journal": result, "deletion_pending": deletion,
+    return {"journal": result, "handoff": handoff_result, "deletion_pending": deletion,
             "deletion_recovered": removed, "pin": pin["sha256"],
             "seconds": round(time.monotonic() - start, 3)}
 
@@ -68,11 +71,10 @@ def verify_cache(source, source_config, workspace, *, builder=BUILDER):
 
 def refresh(config, store, fixture, source, source_config, *, eligible=False,
             builder=BUILDER):
-    """Refresh while a known eligible surrogate is active, or on same-pin MaxMind.
+    """Refresh a verified independent baseline using durable active handoff.
 
-    Ineligible active surrogate must first be switched by fallback(). A new
-    digest while MaxMind is active is deliberately refused pending durable
-    active-baseline handoff design. Never activate a fixture to bypass this.
+    Ineligible active surrogate must first be switched by fallback().
+    No surrogate activation is used as a workaround for active handoff.
     """
     root = isolated_root(config, store)
     source_root = rb.root_for(source_config).resolve()
@@ -101,10 +103,13 @@ def refresh(config, store, fixture, source, source_config, *, eligible=False,
         raise ValueError("Refresh changed publication or pin")
     rotated = None
     if digest != pin["sha256"]:
-        if initial["from"] != fixture["sha256"]:
-            raise ValueError("Active MaxMind handoff not implemented; publication unchanged")
         start = time.monotonic()
-        rotated = rotation.rotate(config, store, fixture, source_config, workspace, digest)
+        if initial["from"] == fixture["sha256"]:
+            rotated = rotation.rotate(config, store, fixture, source_config, workspace, digest)
+        else:
+            if digest == fixture["sha256"]:
+                raise ValueError("New baseline collides with surrogate")
+            rotated = handoff.handoff(config, store, source_config, workspace, digest)
         rotated["seconds"] = round(time.monotonic() - start, 3)
     else:
         src, manifest = rb.release(workspace / "geobase", digest,
@@ -143,6 +148,7 @@ def audit(config, store, source, source_config, *, builder=BUILDER):
     journal.reject_orphans(root)
     if rb.present(root / journal.PENDING):
         raise ValueError("Pending publication transaction")
+    retention.assert_no_handoff(root)
     retention.assert_no_deletion(root)
     pin = baseline.inspect(config, store)
     if retention.protected_baseline(root) != pin["sha256"]:
