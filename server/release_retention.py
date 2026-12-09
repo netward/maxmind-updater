@@ -374,6 +374,35 @@ def recover_deletion(root, protected, checkpoint):
     return 1
 
 
+def deletion_pending(root):
+    return bool(present(root / INTENT) or present(root / PREP) or trash_paths(root))
+
+
+def recover_pending(config, *, checkpoint=lambda _: None):
+    """Finish/cancel an existing isolated deletion, never start a new one.
+
+    Recovery is independent of retention.enabled and the grace clock.
+    Caller holds the global lock. Validate both stores and the pin first.
+    No policy state is written; a later scheduled pass reconciles it.
+    """
+    output = Path(config["paths"]["output_geoip_path"])
+    if not output.is_absolute() or output.name != "geoip.dat":
+        raise ValueError("Invalid output_geoip_path")
+    root = output.parent
+    private_transaction_root(root)
+    protected = {protected_baseline(root)}
+    if not deletion_pending(root):
+        return 0
+    _, keep, hours = options(config)
+    old = read_state(root / STATE_NAME)
+    for spec in STORES:
+        plan_store(root, spec, old, keep, hours * 3600 * 10**9,
+                   time.time_ns(), protected)
+    recovered = recover_deletion(root, protected, checkpoint)
+    assert_no_deletion(root)
+    return recovered
+
+
 def delete_transaction(root, entry, stamp, protected, checkpoint):
     assert_no_deletion(root)
     spec = next(item for item in STORES if item[0] == entry.parent.name)
