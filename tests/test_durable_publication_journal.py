@@ -110,16 +110,16 @@ class DurableJournalTests(unittest.TestCase):
         self.assertEqual(crash.recover(self.config)["action"], "rollback")
         self.assertEqual(files(self.root), before)
 
-    def test_preparing_and_cleanup_orphans_fail_closed(self):
+    def test_preparing_and_cleanup_orphans_block_switch_until_recovered(self):
         before = files(self.root)
-        for name in (crash.PREPARING, crash.DONE):
+        for name, action in ((crash.PREPARING, "discard-preparing"),
+                             (crash.DONE, "finish-cleanup")):
             path = self.root / name
             path.mkdir(mode=0o700)
             with self.assertRaisesRegex(ValueError, "inspect"):
-                crash.recover(self.config)
-            with self.assertRaisesRegex(ValueError, "inspect"):
                 crash.switch(self.config, self.old)
-            path.rmdir()
+            self.assertEqual(crash.recover(self.config), {"action": action, "sha256": self.active})
+            self.assertFalse(path.exists())
         self.assertEqual(files(self.root), before)
 
     def test_full_rehearsal_real_kills_source_unchanged(self):

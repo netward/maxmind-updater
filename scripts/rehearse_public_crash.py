@@ -5,6 +5,7 @@ from contextlib import redirect_stdout
 import fcntl
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -53,11 +54,82 @@ def reject_orphans(root):
             raise ValueError(f"Unfinished preparation/cleanup; inspect {root / name}")
 
 
-def cleanup(root):
+def orphan_entries(path, phase):
+    """Check all scratch entries before any unlink; never follow links."""
+    private_dir(path)
+    allowed = {"intent.json", "apply"} | {
+        f"{side}-{index}" for side in ("old", "new") for index in range(len(NAMES))}
+    entries = sorted(path.iterdir(), key=lambda p: (p.name == "intent.json", p.name))
+    for entry in entries:
+        atomic = re.fullmatch(r"\.(?:intent\.json|(?:old|new)-[0-4])\.[a-z0-9_]{8}", entry.name)
+        if entry.name not in allowed and not (phase == PREPARING and atomic):
+            raise ValueError(f"Unexpected orphan entry: {entry}")
+        if phase == PREPARING and entry.name == "apply":
+            raise ValueError("Unexpected apply scratch during preparation")
+        file_hash(entry)
+    return entries
+
+
+def discard_orphan(root, phase, checkpoint=lambda _: None):
+    path = root / phase
+    entries = orphan_entries(path, phase)
+    for index, entry in enumerate(entries):
+        entry.unlink()
+        rb.fsync_dir(path)
+        if index == 0:
+            checkpoint("done-partial" if phase == DONE else "preparing-cleanup-partial")
+    path.rmdir()
+    rb.fsync_dir(root)
+
+
+def verify_orphan(config, root, phase):
+    """Phase names are trusted only in an exclusively owned private root.
+
+    PREPARING precedes any endpoint mutation; DONE follows full verification.
+    A surviving intent must match the complete coherent endpoint state.
+    If no intent remains, a verified active immutable release and its flat
+    endpoints suffice for scratch cleanup, not for changing publication.
+    """
+    path = root / phase
+    orphan_entries(path, phase)
+    digest = rb.output_snapshot(config, "geoip")["geoip.dat"]
+    rb.release(root, digest, config)
+    actual = {name: file_hash(root / name) for name in NAMES}
+    if present(path / "intent.json"):
+        intent = read_json(path / "intent.json")
+        if (set(intent) != {"schema_version", "old", "new", "files"} or
+                type(intent["schema_version"]) is not int or intent["schema_version"] != 1 or
+                any(not isinstance(intent[k], str) or not DIGEST.fullmatch(intent[k])
+                    for k in ("old", "new")) or intent["old"] == intent["new"] or
+                not isinstance(intent["files"], dict) or set(intent["files"]) != set(NAMES)):
+            raise ValueError("Invalid orphan intent")
+        side = "old" if digest == intent["old"] else "new" if digest == intent["new"] else None
+        if side is None or (phase == PREPARING and side != "old"):
+            raise ValueError("Orphan phase does not match active release")
+        for index, name in enumerate(NAMES):
+            record = intent["files"][name]
+            if not isinstance(record, dict) or set(record) != {"old", "new"}:
+                raise ValueError("Invalid orphan endpoint record")
+            for key, value in record.items():
+                if value is None and key == "old" and index == 0:
+                    continue
+                if not isinstance(value, str) or not DIGEST.fullmatch(value):
+                    raise ValueError("Invalid orphan endpoint hash")
+            if actual[name] != record[side]:
+                raise ValueError("Orphan endpoint differs from intent")
+        records = intent["files"]
+        if (records["geoip.dat"]["old"] != intent["old"] or
+                records["geoip.dat"]["new"] != intent["new"] or
+                records["geoip.dat.bak"]["new"] != intent["old"]):
+            raise ValueError("Orphan intent release linkage mismatch")
+    return digest
+
+
+def cleanup(root, checkpoint=lambda _: None):
     os.rename(root / PENDING, root / DONE)
     rb.fsync_dir(root)
-    shutil.rmtree(root / DONE)
-    rb.fsync_dir(root)
+    checkpoint("done-renamed")
+    discard_orphan(root, DONE, checkpoint)
 
 
 def load(root):
@@ -156,15 +228,23 @@ def verify(config, root, intent, side):
 
 def recover(config, checkpoint=lambda _: None):
     root = root_for(config)
-    reject_orphans(root)
-    if not present(root / PENDING):
+    phases = [name for name in (PREPARING, PENDING, DONE) if present(root / name)]
+    if len(phases) > 1:
+        raise ValueError("Conflicting publication journal phases")
+    if phases and phases[0] != PENDING:
+        phase = phases[0]
+        digest = verify_orphan(config, root, phase)
+        discard_orphan(root, phase, checkpoint)
+        return {"action": "discard-preparing" if phase == PREPARING else "finish-cleanup",
+                "sha256": digest}
+    if not phases:
         return {"action": "none", "sha256": rb.output_snapshot(config, "geoip")["geoip.dat"]}
     intent = load(root)
     pointer = file_hash(root / "latest.json")
     side = "new" if pointer == intent["files"]["latest.json"]["new"] else "old"
     apply(root, intent, side, checkpoint)
     verify(config, root, intent, side)
-    cleanup(root)
+    cleanup(root, checkpoint)
     return {"action": "roll-forward" if side == "new" else "rollback", "sha256": intent[side]}
 
 
@@ -187,6 +267,8 @@ def switch(config, digest, checkpoint=lambda _: None):
     rb.require_space(config, "before durable isolated switch", [(root, budget + max(s.stat().st_size for s in sources if not isinstance(s, bytes)) + rb.MIB)])
     stage = root / PREPARING
     stage.mkdir(mode=0o700)
+    rb.fsync_dir(root)
+    checkpoint("preparing-created")
     intent = {"schema_version": 1, "old": previous, "new": digest, "files": {}}
     for index, (name, source) in enumerate(zip(NAMES, sources)):
         new, old = stage / f"new-{index}", stage / f"old-{index}"
@@ -199,15 +281,18 @@ def switch(config, digest, checkpoint=lambda _: None):
             if file_hash(old) != old_hashes[name]:
                 raise ValueError("Source changed during preparation")
         intent["files"][name] = {"old": old_hashes[name], "new": file_hash(new)}
+        if index == 0:
+            checkpoint("preparing-partial")
     _atomic_write(stage / "intent.json", _json_bytes(intent))
     rb.fsync_dir(stage)
+    checkpoint("preparing-ready")
     os.rename(stage, root / PENDING)
     rb.fsync_dir(root)
     checkpoint("intent")
     intent = load(root)
     apply(root, intent, "new", checkpoint)
     verify(config, root, intent, "new")
-    cleanup(root)
+    cleanup(root, checkpoint)
     return {"from": previous, "to": digest, "changed": True}
 
 
