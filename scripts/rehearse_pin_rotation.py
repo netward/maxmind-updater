@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import shutil
 import tempfile
 import time
 
@@ -18,30 +19,52 @@ from geobase_release import _atomic_write, _json_bytes, validate_build
 rb, baseline, journal = mode.rb, mode.baseline, mode.journal
 
 
-def copy_verified(config, src, dest):
-    """Import a complete immutable release, never replace an existing one."""
-    expected = mode.hashes(src)
+def clear_scratch(dest):
     if not rb.directory(dest.parent):
         raise ValueError("Unsafe release parent")
+    # A deterministic scratch name makes a killed copy retryable. Only
+    # this target's private scratch is discarded; never an immutable release.
+    scratch = dest.parent / (".rotation-" + dest.name)
+    if rb.present(scratch):
+        journal.private_dir(scratch)
+        for entry in scratch.rglob("*"):
+            if entry.is_symlink() or entry.stat().st_uid != os.geteuid() or not (rb.directory(entry) or rb.regular(entry)):
+                raise ValueError("Unsafe rotation scratch")
+            if entry.is_file() and entry.stat().st_nlink != 1:
+                raise ValueError("Unsafe rotation scratch hardlink")
+        shutil.rmtree(scratch)
+        rb.fsync_dir(dest.parent)
+    return scratch
+
+
+def copy_verified(config, src, dest, *, checkpoint=lambda _: None, label="release"):
+    """Import a complete immutable release, never replace an existing one."""
+    expected = mode.hashes(src)
+    scratch = clear_scratch(dest)
     if not rb.present(dest):
         rb.require_space(config, "before rotation release copy",
                          [(dest.parent, sum((src / n).stat().st_size for n in rb.GEO_FILES) + rb.MIB)])
-        with tempfile.TemporaryDirectory(prefix=".rotation-", dir=dest.parent) as tmp:
-            stage = Path(tmp) / dest.name
-            rb.copy_release(src, stage, rb.GEO_FILES)
-            if mode.hashes(stage) != expected:
-                raise ValueError("Rotation copy differs")
-            rb.fsync_dir(stage)
-            rb.fsync_dir(stage.parent)
-            os.rename(stage, dest)
-            rb.fsync_dir(dest.parent)
+        scratch.mkdir(mode=0o700)
+        rb.fsync_dir(dest.parent)
+        checkpoint(label + "-scratch")
+        stage = scratch / dest.name
+        rb.copy_release(src, stage, rb.GEO_FILES)
+        if mode.hashes(stage) != expected:
+            raise ValueError("Rotation copy differs")
+        rb.fsync_dir(stage)
+        rb.fsync_dir(scratch)
+        checkpoint(label + "-staged")
+        os.rename(stage, dest)
+        rb.fsync_dir(dest.parent)
+        scratch.rmdir()
+        rb.fsync_dir(dest.parent)
     if mode.hashes(dest) != expected:
         raise ValueError("Immutable rotation destination differs")
     rb.fsync_dir(dest)
     rb.fsync_dir(dest.parent)
 
 
-def rotate(config, store, fixture, source_config, workspace, digest):
+def rotate(config, store, fixture, source_config, workspace, digest, *, checkpoint=lambda _: None):
     """Commit a new pin only while a distinct surrogate is active.
 
     Caller holds the global lock and has just run the independent builder
@@ -74,6 +97,7 @@ def rotate(config, store, fixture, source_config, workspace, digest):
     validate_build(src / "geoip.dat", config, src / "report.json", previous)
     hot = root / "releases" / digest
     if rb.present(hot):
+        clear_scratch(hot)
         # Same DAT may have a different publication timestamp. Reuse an
         # existing immutable release only if its semantic fields and report agree.
         canonical, existing = rb.release(root, digest, config)
@@ -82,10 +106,12 @@ def rotate(config, store, fixture, source_config, workspace, digest):
         if journal.file_hash(canonical / "report.json") != journal.file_hash(src / "report.json"):
             raise ValueError("Existing hot release report differs")
     else:
-        copy_verified(config, src, hot)
+        copy_verified(config, src, hot, checkpoint=checkpoint, label="hot")
         canonical, _ = rb.release(root, digest, config)
+    checkpoint("hot-ready")
     cold = store / "releases" / digest
-    copy_verified(config, canonical, cold)
+    copy_verified(config, canonical, cold, checkpoint=checkpoint, label="cold")
+    checkpoint("cold-ready")
     rb.release(store, digest, config)
     new = {"schema_version": 1, "sha256": digest, "files": mode.hashes(canonical)}
     if mode.hashes(cold) != new["files"]:
@@ -95,9 +121,11 @@ def rotate(config, store, fixture, source_config, workspace, digest):
     public = {k: rb.output_snapshot(config, k) for k in ("geoip", "module")}
     if public["geoip"]["geoip.dat"] != fixture["sha256"]:
         raise ValueError("Surrogate changed during preparation")
+    checkpoint("before-pin")
     if new != old:
         _atomic_write(store / baseline.PIN, _json_bytes(new))
         rb.fsync_dir(store)
+    checkpoint("after-pin")
     if baseline.inspect(config, store) != new:
         raise ValueError("New pin postcondition failed")
     if any(rb.output_snapshot(config, k) != v for k, v in public.items()):
