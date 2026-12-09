@@ -43,6 +43,7 @@ def plan(config, store, fixture, mode="maxmind", *, eligible=False):
             fixture["files"]["geoip.dat"] != fixture["sha256"]):
         raise ValueError("Invalid candidate surrogate")
     root = baseline.store_root(config, store)
+    retention.assert_no_deletion(root)
     journal.reject_orphans(root)
     if rb.present(root / journal.PENDING):
         raise ValueError("Pending publication transaction")

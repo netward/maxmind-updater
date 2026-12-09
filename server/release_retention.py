@@ -20,6 +20,9 @@ STORES = (
     ("module-releases", "module-latest.json", "module.txt", "module", set()),
 )
 STATE_NAME = ".retention-state.json"
+INTENT = ".retention-delete.json"
+PREP = ".retention-delete.preparing"
+TRASH = ".retention-trash-"
 
 
 def regular(path):
@@ -199,9 +202,205 @@ def plan_store(root, spec, old, keep, grace, now, protected_geoip=frozenset()):
     return records, deletions
 
 
-def run(config, dry_run=False, now_ns=None, *, protect_baseline=False):
-    if type(protect_baseline) is not bool:
-        raise ValueError("protect_baseline must be a boolean")
+def sync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def owned_file(path):
+    st = path.lstat()
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_nlink != 1:
+        raise ValueError(f"Unsafe retention file: {path}")
+    return st
+
+
+def owned_dir(path, private=False):
+    st = path.lstat()
+    if (not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or
+            (private and st.st_mode & 0o077)):
+        raise ValueError(f"Unsafe retention directory: {path}")
+    return st
+
+
+def trash_paths(root):
+    result = []
+    for store, *_ in STORES:
+        parent = root / store
+        if present(parent):
+            if not directory(parent):
+                raise ValueError(f"Unsafe retention store: {parent}")
+            result.extend(p for p in parent.iterdir() if p.name.startswith(TRASH))
+    return result
+
+
+def assert_no_deletion(root):
+    if present(root / INTENT) or present(root / PREP) or trash_paths(root):
+        raise ValueError("Unresolved retention deletion; recover before writing")
+
+
+def private_transaction_root(root):
+    if (root.resolve() != root or root.name != "geobase" or
+            any(root == p or root.is_relative_to(p) for p in
+                (Path("/opt"), Path("/var/www"), Path("/usr/share/nginx")))):
+        raise ValueError("Transactional retention requires isolated geobase")
+    owned_dir(root, private=True)
+    owned_dir(root.parent, private=True)
+    for store, *_ in STORES:
+        if present(root / store):
+            owned_dir(root / store)
+
+
+def release_files(spec):
+    _, _, filename, _, extra = spec
+    return {filename, filename + ".sha256", "manifest.json"} | extra
+
+
+def read_intent(root):
+    path = root / INTENT
+    owned_file(path)
+    record = read_json(path)
+    if (set(record) != {"schema_version", "store", "digest", "stamp", "files"} or
+            type(record["schema_version"]) is not int or record["schema_version"] != 1 or
+            not isinstance(record["digest"], str) or not DIGEST.fullmatch(record["digest"])):
+        raise ValueError("Invalid retention intent")
+    spec = next((item for item in STORES if item[0] == record["store"]), None)
+    if spec is None:
+        raise ValueError("Invalid retention intent store")
+    stamp, hashes = record["stamp"], record["files"]
+    if (not isinstance(stamp, dict) or set(stamp) != {"mtime_ns", "inode", "device"} or
+            any(type(v) is not int or v < 0 for v in stamp.values()) or
+            not isinstance(hashes, dict) or set(hashes) != release_files(spec) or
+            any(not isinstance(v, str) or not DIGEST.fullmatch(v) for v in hashes.values()) or
+            hashes[spec[2]] != record["digest"]):
+        raise ValueError("Invalid retention intent content")
+    return record, spec
+
+
+def check_not_protected(root, record, spec, protected):
+    store, latest, filename, key, _ = spec
+    digest = record["digest"]
+    active = validate_manifest(root / latest, store, filename, key)["sha256"]
+    if digest == active or (store == "releases" and digest in protected):
+        raise ValueError("Retention intent refers to protected release")
+
+
+def checked_members(path, record, *, partial):
+    st = owned_dir(path)
+    stamp = record["stamp"]
+    if st.st_ino != stamp["inode"] or st.st_dev != stamp["device"]:
+        raise ValueError("Retention directory identity mismatch")
+    if not partial and fingerprint(st) != stamp:
+        raise ValueError("Retention release changed")
+    entries = sorted(path.iterdir())
+    names = {p.name for p in entries}
+    if not names <= record["files"].keys() or (not partial and names != record["files"].keys()):
+        raise ValueError("Unexpected retention release contents")
+    for p in entries:
+        owned_file(p)
+        if sha256(p) != record["files"][p.name]:
+            raise ValueError(f"Retention file hash mismatch: {p}")
+    return entries
+
+
+def write_intent(root, record, checkpoint):
+    # Fixed preparation file makes a killed intent write recognizable.
+    path = root / PREP
+    with path.open("xb") as handle:
+        os.fchmod(handle.fileno(), 0o600)
+        handle.write(_json_bytes(record))
+        handle.flush()
+        os.fsync(handle.fileno())
+    sync_dir(root)
+    checkpoint("intent-preparing")
+    os.rename(path, root / INTENT)
+    sync_dir(root)
+    checkpoint("intent-committed")
+
+
+def finish_delete(root, trash, record, checkpoint):
+    entries = checked_members(trash, record, partial=True)
+    for index, path in enumerate(entries):
+        path.unlink()
+        sync_dir(trash)
+        if index == 0:
+            checkpoint("delete-partial")
+    trash.rmdir()
+    sync_dir(trash.parent)
+    checkpoint("trash-removed")
+    (root / INTENT).unlink()
+    sync_dir(root)
+
+
+def recover_deletion(root, protected, checkpoint):
+    """Reconcile one deletion; caller already validated both active stores.
+
+    Pre-rename intent is cancelled and policy is evaluated again. Rename is
+    the removal commit; only its authenticated remaining scratch is erased.
+    """
+    trash = trash_paths(root)
+    if present(root / PREP):
+        if present(root / INTENT) or trash:
+            raise ValueError("Conflicting retention deletion phases")
+        owned_file(root / PREP)
+        (root / PREP).unlink()
+        sync_dir(root)
+        return 0
+    if not present(root / INTENT):
+        if trash:
+            raise ValueError("Retention quarantine without intent")
+        return 0
+    record, spec = read_intent(root)
+    check_not_protected(root, record, spec, protected)
+    source = root / record["store"] / record["digest"]
+    dest = source.with_name(TRASH + source.name)
+    if any(path != dest for path in trash):
+        raise ValueError("Conflicting retention quarantine")
+    if present(source):
+        if trash:
+            raise ValueError("Retention source and quarantine both exist")
+        checked_members(source, record, partial=False)
+        (root / INTENT).unlink()
+        sync_dir(root)
+        return 0
+    if present(dest):
+        finish_delete(root, dest, record, checkpoint)
+    else:
+        # Directory removal was already committed; only the intent remains.
+        (root / INTENT).unlink()
+        sync_dir(root)
+    return 1
+
+
+def delete_transaction(root, entry, stamp, protected, checkpoint):
+    assert_no_deletion(root)
+    spec = next(item for item in STORES if item[0] == entry.parent.name)
+    record = {"schema_version": 1, "store": spec[0], "digest": entry.name,
+              "stamp": stamp, "files": {}}
+    for name in release_files(spec):
+        path = entry / name
+        owned_file(path)
+        record["files"][name] = sha256(path)
+    if record["files"][spec[2]] != entry.name:
+        raise ValueError("Retention payload hash mismatch")
+    check_not_protected(root, record, spec, protected)
+    checked_members(entry, record, partial=False)
+    write_intent(root, record, checkpoint)
+    trash = entry.with_name(TRASH + entry.name)
+    os.rename(entry, trash)
+    sync_dir(entry.parent)
+    checkpoint("quarantined")
+    finish_delete(root, trash, record, checkpoint)
+
+
+def run(config, dry_run=False, now_ns=None, *, protect_baseline=False,
+        transactional=False, checkpoint=lambda _: None):
+    if type(protect_baseline) is not bool or type(transactional) is not bool:
+        raise ValueError("Retention mode flags must be boolean")
+    if transactional and not protect_baseline:
+        raise ValueError("Transactional retention requires protected baseline")
     enabled, keep, hours = options(config)
     if not enabled:
         print("Release retention disabled")
@@ -212,6 +411,10 @@ def run(config, dry_run=False, now_ns=None, *, protect_baseline=False):
     root = output.parent
     if not directory(root):
         raise ValueError(f"Unsafe publication directory: {root}")
+    if transactional:
+        private_transaction_root(root)
+    else:
+        assert_no_deletion(root)
     protected = {protected_baseline(root)} if protect_baseline else set()
     state_path = root / STATE_NAME
     old = read_state(state_path)
@@ -228,14 +431,22 @@ def run(config, dry_run=False, now_ns=None, *, protect_baseline=False):
         if not stat.S_ISDIR(st.st_mode) or fingerprint(st) != stamp:
             raise ValueError(f"Release changed during retention planning: {entry}")
     if dry_run:
+        assert_no_deletion(root)
         print(f"Retention dry-run: would delete {len(deletions)} release(s); no state written")
         return len(deletions)
-    for entry, _ in deletions:
-        shutil.rmtree(entry)
+    recovered = recover_deletion(root, protected, checkpoint) if transactional else 0
+    for entry, stamp in deletions:
+        if transactional:
+            delete_transaction(root, entry, stamp, protected, checkpoint)
+        else:
+            shutil.rmtree(entry)
         print(f"Retention removed: {entry.parent.name}/{entry.name}")
     _atomic_write(state_path, _json_bytes({"schema_version": 1, "candidates": records}))
-    print(f"Retention completed: removed {len(deletions)} release(s)")
-    return len(deletions)
+    if transactional:
+        sync_dir(root)
+    total = recovered + len(deletions)
+    print(f"Retention completed: removed {total} release(s)")
+    return total
 
 
 def main():
