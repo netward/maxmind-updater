@@ -38,7 +38,7 @@ class IndependentCacheTests(unittest.TestCase):
         self.assertEqual(generated, self.workspace / "generated")
         generated.mkdir(exist_ok=True)
 
-    def fake_build(self, base, config, generated, builder):
+    def fake_build(self, base, config, generated, builder, *, strict_reuse=False, checkpoint=lambda _: None):
         self.calls += 1
         self.assertEqual(builder, self.converter)
         dat = generated / "geoip.dat"
@@ -48,13 +48,15 @@ class IndependentCacheTests(unittest.TestCase):
                         group("us", bytes((1, 1, 1, 1))) +
                         group("cn", bytes((2, 2, 2, 2))))
         report.write_text('{"google":{"cidr_count":1}}')
-        publish(dat, Path(config["paths"]["output_geoip_path"]), config, report)
+        checkpoint("converter-finished")
+        publish(dat, Path(config["paths"]["output_geoip_path"]), config, report,
+                strict_reuse=strict_reuse, checkpoint=checkpoint)
 
-    def execute(self, build=None):
+    def execute(self, build=None, *, checkpoint=lambda _: None):
         with patch("generate_asn_groups.generate", side_effect=self.fake_generate), \
                 patch("build_geoip_dat.build_geoip", side_effect=build or self.fake_build):
             return run_independent_geoip(self.source, self.config, self.workspace,
-                                         builder=self.converter)
+                                         builder=self.converter, checkpoint=checkpoint)
 
     def test_public_changes_do_not_invalidate_independent_cache(self):
         public = self.public / "geoip.dat"
@@ -84,7 +86,7 @@ class IndependentCacheTests(unittest.TestCase):
     def test_failed_build_invalidates_record(self):
         self.execute()
         self.converter.write_bytes(b"changed")
-        def fail(*args):
+        def fail(*args, **kwargs):
             raise ValueError("failed")
         with self.assertRaisesRegex(ValueError, "failed"):
             self.execute(fail)

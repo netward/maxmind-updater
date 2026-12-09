@@ -13,7 +13,8 @@ BASE = Path("/opt/maxmind-updater")
 BUILDER = Path("/usr/local/bin/geoip")
 
 
-def build_geoip(base=BASE, config=None, generated=None, builder=BUILDER):
+def build_geoip(base=BASE, config=None, generated=None, builder=BUILDER,
+                *, strict_reuse=False, checkpoint=lambda _: None):
     if config is None:
         config = yaml.safe_load((base / "config.yaml").read_text(encoding="utf-8"))
     generated = generated if generated is not None else base / "generated"
@@ -36,7 +37,9 @@ def build_geoip(base=BASE, config=None, generated=None, builder=BUILDER):
     subprocess.run([str(builder), "-c", str(build_config)], check=True)
     if not new_geoip.is_file():
         raise ValueError("Builder did not produce generated/dat/geoip.dat")
-    return publish(new_geoip, output, config, generated / "report.json")
+    checkpoint("converter-finished")
+    return publish(new_geoip, output, config, generated / "report.json",
+                   strict_reuse=strict_reuse, checkpoint=checkpoint)
 
 
 if __name__ == "__main__":
