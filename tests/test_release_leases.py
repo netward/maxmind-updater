@@ -1,6 +1,8 @@
 """Durable public release holds, including actual deletion and writer death."""
 from copy import deepcopy
 from pathlib import Path
+import os
+import time
 import sys
 import unittest
 
@@ -67,3 +69,26 @@ class ReleaseLeaseTests(unittest.TestCase):
             r.mutate(locks, lambda: r.life.retention.run(retained, protect_baseline=True,
                                                        transactional=True))
         self.assertEqual(r.crash.evidence_tools.snapshot_files(f.root), before)
+
+    def test_grace_restarts_without_intermediate_retention(self):
+        f = self.fresh()
+        now = time.time_ns()
+        old = f.root / "releases" / f.other
+        os.utime(old, ns=(now - 100 * r.HOUR, now - 100 * r.HOUR))
+        active = f.root / "releases" / f.pin["sha256"]
+        os.utime(active, ns=(now, now))
+        locks = r.rehearsal.setup(f.config, f.store)
+        retained = deepcopy(f.config)
+        retained["retention"] = {"enabled": True, "keep_last": 1, "min_age_hours": 48}
+        def prune(at):
+            return r.mutate(locks, lambda: r.life.retention.run(
+                retained, now_ns=at, protect_baseline=True, transactional=True))
+        self.assertEqual(prune(now), 0)
+        self.assertIn("releases/" + f.other, r.life.retention.read_state(
+            f.root / r.life.retention.STATE_NAME))
+        r.mutate(locks, lambda: leases.acquire(f.root, "reader", "releases", f.other))
+        r.mutate(locks, lambda: leases.release(f.root, "reader", "releases", f.other))
+        self.assertEqual(prune(now + 49 * r.HOUR), 0)
+        self.assertTrue(old.is_dir())
+        self.assertEqual(prune(now + 98 * r.HOUR), 1)
+        self.assertFalse(old.exists())

@@ -17,9 +17,10 @@ persists. Retry same ID is idempotent, incompatible rebind rejected.
 Read-only planning validates registry and release bytes. Existing implicit
 active/keep/pin protections and in-flight transaction guards remain.
 Both module and GeoIP retention plans exclude leases; deletion/recovery
-rechecks registry before mutating. Released holds restart grace, provided
-a retention observation occurred while held (tested); see next change for
-guarantee when no observation occurred. Shared holds independently protect.
+rechecks registry before mutating. Acquire and release clear prior grace before registry commit, so even a
+lease acquired and released between retention observations starts a new
+full grace period. Interruption during grace reset only delays deletion.
+Shared holds independently protect.
 No registry dependency in normal clean Emergency; only deletion recovery
 consults registry. Private Candidate, provider and RPKI leases remain
 separate and not migrated. No automatic cleanup of abandoned acknowledged

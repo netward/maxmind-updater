@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import stat
 
-from geobase_release import _json_bytes, sha256
+from geobase_release import _atomic_write, _json_bytes, sha256
 from publication_authority import marker, require
 import release_retention as retention
 
@@ -141,6 +141,18 @@ def save(base, leases, checkpoint):
     checkpoint("lease-committed")
 
 
+def reset_grace(root, store, digest):
+    # Reset BEFORE acknowledging acquisition or release. Interruption here
+    # only postpones deletion; it cannot shorten an acknowledged hold.
+    path = root / retention.STATE_NAME
+    records = retention.read_state(path)
+    name = store + "/" + digest
+    if name in records:
+        del records[name]
+        _atomic_write(path, _json_bytes({"schema_version": 1, "candidates": records}))
+        retention.sync_dir(root)
+
+
 def acquire(root, key, store, digest, *, checkpoint=lambda _: None):
     root = Path(root)
     base = writable(root)
@@ -152,6 +164,7 @@ def acquire(root, key, store, digest, *, checkpoint=lambda _: None):
         if leases[key] != entry:
             raise ValueError("Lease ID already bound to another release")
         return False
+    reset_grace(root, store, digest)
     leases[key] = entry
     save(base, leases, checkpoint)
     return True
@@ -170,6 +183,7 @@ def release(root, key, store, digest, *, checkpoint=lambda _: None):
     entry = leases[key]
     if (entry["store"], entry["digest"]) != (store, digest):
         raise ValueError("Lease identity mismatch")
+    reset_grace(root, store, digest)
     del leases[key]
     save(base, leases, checkpoint)
     return True
