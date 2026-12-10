@@ -23,6 +23,9 @@ STATE_NAME = ".retention-state.json"
 INTENT = ".retention-delete.json"
 PREP = ".retention-delete.preparing"
 TRASH = ".retention-trash-"
+HANDOFF = ".baseline-handoff.json"
+HANDOFF_PREP = ".baseline-handoff.preparing"
+HANDOFF_PIN = ".baseline-handoff-pin"
 
 
 def regular(path):
@@ -109,12 +112,23 @@ def fingerprint(st):
     return {"mtime_ns": st.st_mtime_ns, "inode": st.st_ino, "device": st.st_dev}
 
 
+def handoff_pending(root):
+    return any(present(path) for path in (root / HANDOFF, root / HANDOFF_PREP,
+                root.parent / "baseline-store" / HANDOFF_PIN))
+
+
+def assert_no_handoff(root):
+    if handoff_pending(root):
+        raise ValueError("Unresolved baseline handoff; recover before writing")
+
+
 def protected_baseline(root):
     """Validate the independent pin and both immutable copies before pruning.
 
     Explicit internal opt-in only. Caller must hold the global updater lock
     and establish MaxMind provenance when creating the pin.
     """
+    assert_no_handoff(root)
     for name in (".publication-preparing", ".publication-txn", ".publication-done"):
         if present(root / name):
             raise ValueError("Unresolved publication journal: " + name)
@@ -444,6 +458,7 @@ def run(config, dry_run=False, now_ns=None, *, protect_baseline=False,
         private_transaction_root(root)
     else:
         assert_no_deletion(root)
+    assert_no_handoff(root)
     protected = {protected_baseline(root)} if protect_baseline else set()
     state_path = root / STATE_NAME
     old = read_state(state_path)

@@ -51,6 +51,7 @@ def inspect(config, store):
 
 def pin_active(config, store):
     public = store_root(config, store)
+    retention.assert_no_handoff(public)
     retention.assert_no_deletion(public)
     journal.reject_orphans(public)
     if rb.present(public / journal.PENDING):
@@ -92,6 +93,7 @@ def pin_active(config, store):
 
 def restore_release(config, store):
     public = store_root(config, store)
+    retention.assert_no_handoff(public)
     retention.assert_no_deletion(public)
     journal.reject_orphans(public)
     if rb.present(public / journal.PENDING):

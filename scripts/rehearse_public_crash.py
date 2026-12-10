@@ -16,7 +16,7 @@ import traceback
 
 import rehearse_public_rollback as rb
 from geobase_release import _atomic_copy, _atomic_write, _json_bytes, sha256
-from release_retention import DIGEST, read_json, present, assert_no_deletion
+from release_retention import DIGEST, read_json, present, assert_no_deletion, assert_no_handoff
 
 NAMES = ("geoip.dat.bak", *rb.FLAT_GEO)
 PENDING = ".publication-txn"
@@ -226,8 +226,10 @@ def verify(config, root, intent, side):
         raise ValueError("Publication differs from journal")
 
 
-def recover(config, checkpoint=lambda _: None):
+def recover(config, checkpoint=lambda _: None, *, _handoff=False):
     root = root_for(config)
+    if not _handoff:
+        assert_no_handoff(root)
     phases = [name for name in (PREPARING, PENDING, DONE) if present(root / name)]
     if len(phases) > 1:
         raise ValueError("Conflicting publication journal phases")
@@ -248,8 +250,10 @@ def recover(config, checkpoint=lambda _: None):
     return {"action": "roll-forward" if side == "new" else "rollback", "sha256": intent[side]}
 
 
-def switch(config, digest, checkpoint=lambda _: None):
+def switch(config, digest, checkpoint=lambda _: None, *, _handoff=False):
     root = root_for(config)
+    if not _handoff:
+        assert_no_handoff(root)
     assert_no_deletion(root)
     reject_orphans(root)
     if present(root / PENDING):
