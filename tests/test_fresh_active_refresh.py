@@ -35,7 +35,7 @@ class FreshActiveRefreshTests(unittest.TestCase):
 
         def make(ip, output, cfg):
             dat.write_bytes(group("google", bytes((ip, ip, ip, ip))) +
-                            group("private", b"\\x0a\\x00\\x00\\x00", 8) +
+                            group("private", bytes((10, 0, 0, 0)), 8) +
                             group("us", bytes((1, 1, 1, 1))) +
                             group("cn", bytes((2, 2, 2, 2))))
             return publish(dat, output, cfg, report)["sha256"]
