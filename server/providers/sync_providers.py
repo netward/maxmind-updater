@@ -229,6 +229,9 @@ def retention(directory, config, dry_run=True, now=None):
     opts = maintenance_settings(config)
     if not opts["retention_enabled"]:
         return []
+    if not dry_run:
+        from private_lease import require_exclusive
+        require_exclusive(directory, "provider")
     now = now or datetime.now(timezone.utc)
     active, _ = current_generation(directory)
     if active is None:

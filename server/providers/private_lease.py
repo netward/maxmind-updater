@@ -6,6 +6,8 @@ lock wherever required by their workflow. This is not a security boundary
 against root or noncooperating processes.
 """
 from contextlib import contextmanager
+from contextvars import ContextVar
+import threading
 import fcntl
 import os
 from pathlib import Path
@@ -13,6 +15,7 @@ import stat
 
 NAMES = {"provider": ".sync.lock", "rpki": ".snapshot.lock",
          "candidate": ".candidate.lock"}
+_HELD = ContextVar("private_leases", default=())
 
 
 def validate(st):
@@ -50,8 +53,26 @@ def private_lease(directory, kind, *, shared=False, create=True):
             raise ValueError("Private lease inode changed")
         if (st.st_dev, st.st_ino) != (directory.lstat().st_dev, directory.lstat().st_ino):
             raise ValueError("Private lease directory changed")
-        yield
+        token = _HELD.set((*_HELD.get(), (os.getpid(), threading.get_ident(),
+                                         path, shared, fd)))
+        try:
+            yield
+        finally:
+            _HELD.reset(token)
     finally:
         # Close only; explicit LOCK_UN on an inherited descriptor could
         # unlock the parent. Forking while held remains unsupported.
         os.close(fd)
+
+
+def require_exclusive(directory, kind):
+    """Reject an unguarded mutating provider-retention call."""
+    path = Path(directory) / NAMES[kind]
+    for pid, thread, held, shared, fd in reversed(_HELD.get()):
+        if (pid, thread, held, shared) == (os.getpid(), threading.get_ident(), path, False):
+            a, b = os.fstat(fd), path.lstat()
+            validate(a)
+            validate(b)
+            if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino):
+                return
+    raise ValueError("Exclusive private lease required")
