@@ -161,7 +161,8 @@ def protected_baseline(root):
     return digest
 
 
-def plan_store(root, spec, old, keep, grace, now, protected_geoip=frozenset()):
+def plan_store(root, spec, old, keep, grace, now, protected_geoip=frozenset(),
+               protected_module=frozenset()):
     store, latest, filename, key, extra = spec
     releases, current = root / store, root / latest
     if not present(releases) and not present(current):
@@ -192,10 +193,10 @@ def plan_store(root, spec, old, keep, grace, now, protected_geoip=frozenset()):
 
     newest = sorted(entries, key=lambda digest: (entries[digest][1].st_mtime_ns, digest), reverse=True)
     protected = set(newest[:keep]) | {active["sha256"]}
-    if store == "releases":
-        if not protected_geoip <= entries.keys():
-            raise ValueError("Protected baseline missing from releases")
-        protected.update(protected_geoip)
+    extra_protected = protected_geoip if store == "releases" else protected_module
+    if not extra_protected <= entries.keys():
+        raise ValueError("Protected release missing from " + store)
+    protected.update(extra_protected)
     print(f"Retention {store}: {len(entries)} release(s), {len(protected)} protected")
     records, deletions = {}, []
     for digest, (entry, st, _) in entries.items():
@@ -297,7 +298,9 @@ def check_not_protected(root, record, spec, protected):
     store, latest, filename, key, _ = spec
     digest = record["digest"]
     active = validate_manifest(root / latest, store, filename, key)["sha256"]
-    if digest == active or (store == "releases" and digest in protected):
+    from release_leases import protected_sets
+    leased = protected_sets(root)
+    if digest == active or digest in leased[store] or (store == "releases" and digest in protected):
         raise ValueError("Retention intent refers to protected release")
 
 
@@ -354,6 +357,8 @@ def recover_deletion(root, protected, checkpoint):
     Pre-rename intent is cancelled and policy is evaluated again. Rename is
     the removal commit; only its authenticated remaining scratch is erased.
     """
+    from publication_authority import require
+    require(root)
     trash = trash_paths(root)
     if present(root / PREP):
         if present(root / INTENT) or trash:
@@ -409,17 +414,22 @@ def recover_pending(config, *, checkpoint=lambda _: None):
     protected = {protected_baseline(root)}
     if not deletion_pending(root):
         return 0
+    from release_leases import protected_sets
+    leased = protected_sets(root)
+    protected.update(leased["releases"])
     _, keep, hours = options(config)
     old = read_state(root / STATE_NAME)
     for spec in STORES:
         plan_store(root, spec, old, keep, hours * 3600 * 10**9,
-                   time.time_ns(), protected)
+                   time.time_ns(), protected, leased["module-releases"])
     recovered = recover_deletion(root, protected, checkpoint)
     assert_no_deletion(root)
     return recovered
 
 
 def delete_transaction(root, entry, stamp, protected, checkpoint):
+    from publication_authority import require
+    require(root)
     assert_no_deletion(root)
     spec = next(item for item in STORES if item[0] == entry.parent.name)
     record = {"schema_version": 1, "store": spec[0], "digest": entry.name,
@@ -454,7 +464,9 @@ def run(config, dry_run=False, now_ns=None, *, protect_baseline=False,
     if not output.is_absolute() or output.name != "geoip.dat":
         raise ValueError("Invalid output_geoip_path")
     root = output.parent
-    from publication_authority import require, marker
+    from publication_authority import require, marker, assert_module_clear
+    if marker(root) is not None:
+        assert_module_clear(root)
     if not dry_run:
         require(root)
         if marker(root) is not None and not (transactional and protect_baseline):
@@ -470,6 +482,9 @@ def run(config, dry_run=False, now_ns=None, *, protect_baseline=False,
            (".prepared-import.json", ".prepared-import.preparing")):
         raise ValueError("Unresolved prepared import; retention blocked")
     protected = {protected_baseline(root)} if protect_baseline else set()
+    from release_leases import protected_sets
+    leased = protected_sets(root)
+    protected.update(leased["releases"])
     state_path = root / STATE_NAME
     old = read_state(state_path)
     now = time.time_ns() if now_ns is None else now_ns
@@ -477,7 +492,8 @@ def run(config, dry_run=False, now_ns=None, *, protect_baseline=False,
     records, deletions = {}, []
     # Validate both stores before removing anything.
     for spec in STORES:
-        found, planned = plan_store(root, spec, old, keep, grace, now, protected)
+        found, planned = plan_store(root, spec, old, keep, grace, now, protected,
+                                    leased["module-releases"])
         records.update(found)
         deletions.extend(planned)
     for entry, stamp in deletions:
