@@ -48,6 +48,17 @@ def fetch_pair(url: str, suffix: str, algorithm: str, target: Path) -> None:
     checksum_file = target.with_name(target.name + ".checksum")
     fetch(url, target, MAX_SOURCE)
     fetch(url + suffix, checksum_file, 4096)
+    verify_pair(target, algorithm)
+
+
+def verify_pair(target: Path, algorithm: str) -> None:
+    """Verify staged source bytes against their retained upstream checksum."""
+    if algorithm not in ("sha256", "md5"):
+        raise ValueError("Unsupported source checksum algorithm")
+    checksum_file = target.with_name(target.name + ".checksum")
+    for path, limit in ((target, MAX_SOURCE), (checksum_file, 4096)):
+        if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= limit:
+            raise ValueError("Invalid source size or type")
     size = 64 if algorithm == "sha256" else 32
     hex_digest = r"([a-fA-F0-9]{" + str(size) + r"})"
     checksum_text = checksum_file.read_text(encoding="ascii").strip()
