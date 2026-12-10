@@ -148,6 +148,8 @@ class SplitLocks:
         self.require("publication")
         root = life.isolated_root(self.config, self.store)
         from prepared_release import assert_clear
+        from publication_authority import assert_module_clear
+        assert_module_clear(root)
         assert_clear(self)
         life.retention.assert_no_handoff(root)
         life.retention.assert_no_deletion(root)
@@ -193,6 +195,11 @@ class SplitLocks:
                 phase = time.monotonic()
                 from publication_authority import authorized
                 with authorized(self, life.isolated_root(self.config, self.store), generation):
+                    from module_transaction import recover as recover_module
+                    module_start = time.monotonic()
+                    module_recovery = recover_module(self)
+                    module_recovery_seconds = time.monotonic() - module_start
+                    phase = time.monotonic()
                     prepared = recover(self)
                     recovery_seconds = time.monotonic() - phase
                     phase = time.monotonic()
@@ -203,6 +210,8 @@ class SplitLocks:
         return {"generation": generation, "lock_wait_seconds": wait,
                 "elapsed_seconds": round(time.monotonic() - start, 3),
                 "fallback": result, "prepared_recovery": prepared,
+                "module_recovery": module_recovery,
+                "module_recovery_seconds": round(module_recovery_seconds, 6),
                 "fence_seconds": round(fence_seconds, 6),
                 "prepared_recovery_seconds": round(recovery_seconds, 6),
                 "fallback_seconds": round(fallback_seconds, 6),
