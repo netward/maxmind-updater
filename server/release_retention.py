@@ -195,7 +195,8 @@ def plan_store(root, spec, old, keep, grace, now, protected_geoip=frozenset(),
     protected = set(newest[:keep]) | {active["sha256"]}
     extra_protected = protected_geoip if store == "releases" else protected_module
     if not extra_protected <= entries.keys():
-        raise ValueError("Protected release missing from " + store)
+        raise ValueError("Protected baseline missing from releases" if store == "releases"
+                         else "Protected release missing from " + store)
     protected.update(extra_protected)
     print(f"Retention {store}: {len(entries)} release(s), {len(protected)} protected")
     records, deletions = {}, []
@@ -467,10 +468,10 @@ def run(config, dry_run=False, now_ns=None, *, protect_baseline=False,
     from publication_authority import require, marker, assert_module_clear
     if marker(root) is not None:
         assert_module_clear(root)
+        if not (transactional and protect_baseline):
+            raise ValueError("Coordinated retention requires transactional protected mode")
     if not dry_run:
         require(root)
-        if marker(root) is not None and not (transactional and protect_baseline):
-            raise ValueError("Coordinated retention requires transactional protected mode")
     if not directory(root):
         raise ValueError(f"Unsafe publication directory: {root}")
     if transactional:
