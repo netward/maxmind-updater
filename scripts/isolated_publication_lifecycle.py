@@ -10,6 +10,7 @@ import time
 import rehearse_pin_rotation as rotation
 import active_baseline_handoff as handoff
 import release_retention as retention
+from geobase_release import dat_verification_scope
 from build_cache import (BUILDER, enabled, fingerprint, geoip_inputs,
                          run_independent_geoip)
 
@@ -23,6 +24,7 @@ def isolated_root(config, store):
     return root
 
 
+@dat_verification_scope()
 def startup(config, store):
     root = isolated_root(config, store)
     phases = [name for name in (journal.PREPARING, journal.PENDING, journal.DONE)
@@ -69,6 +71,7 @@ def verify_cache(source, source_config, workspace, *, builder=BUILDER):
     return snapshot["geoip.dat"]
 
 
+@dat_verification_scope()
 def refresh(config, store, fixture, source, source_config, *, eligible=False,
             builder=BUILDER):
     """Refresh a verified independent baseline using durable active handoff.
@@ -128,6 +131,7 @@ def refresh(config, store, fixture, source, source_config, *, eligible=False,
             "module_unchanged": True, "promotion_authorized": False}
 
 
+@dat_verification_scope()
 def fallback(config, store, fixture):
     """Explicit emergency path: recover outstanding intent, no build or prune."""
     start = time.monotonic()
@@ -143,6 +147,7 @@ def fallback(config, store, fixture):
             "module_unchanged": True, "promotion_authorized": False}
 
 
+@dat_verification_scope()
 def audit(config, store, source, source_config, *, builder=BUILDER):
     root = isolated_root(config, store)
     journal.reject_orphans(root)
