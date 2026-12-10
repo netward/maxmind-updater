@@ -10,7 +10,7 @@ from pathlib import Path
 
 import rehearse_pin_rotation as rotation
 import release_retention as retention
-from geobase_release import _json_bytes, validate_build
+from geobase_release import _json_bytes, validate_build, dat_verification_scope
 
 rb, mode, baseline, journal = rotation.rb, rotation.mode, rotation.baseline, rotation.journal
 INTENT, PREP, PIN_STAGE = retention.HANDOFF, retention.HANDOFF_PREP, retention.HANDOFF_PIN
@@ -66,6 +66,7 @@ def read_intent(config, root, store):
     return intent
 
 
+@dat_verification_scope()
 def recover(config, store, checkpoint=lambda _: None):
     root = root_for(config, store)
     phase = phases(root)
@@ -136,6 +137,7 @@ def recover(config, store, checkpoint=lambda _: None):
             "sha256": selected["sha256"]}
 
 
+@dat_verification_scope()
 def handoff(config, store, source_config, workspace, digest, *, checkpoint=lambda _: None):
     """Stage verified new MaxMind, switch publication, then reconcile pin.
 

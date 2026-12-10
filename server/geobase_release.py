@@ -9,6 +9,9 @@ use latest.json and an immutable /releases/<sha256>/ URL.
 from __future__ import annotations
 
 import hashlib
+from contextlib import contextmanager
+from contextvars import ContextVar
+import time
 import ipaddress
 import json
 import os
@@ -88,9 +91,63 @@ def _validate_cidr(message: bytes) -> None:
     ipaddress.ip_address(address)
 
 
+# Opt-in only: no persistent trust records, no path/mtime cache. A nested
+# isolated operation shares the outer scope; a fork never inherits trust.
+_DAT_SCOPE = ContextVar("mmu_dat_scope", default=None)
+_DAT_CACHE_LIMIT = 8
+
+
+@contextmanager
+def dat_verification_scope(*, reuse=True):
+    """Reuse only parsed DAT bytes within one synchronous operation.
+
+    Each call rereads and hashes the actual bytes it would parse. All
+    manifest/report/configuration/regression checks remain uncached.
+    No uncoordinated concurrent writers are supported, as before.
+    """
+    outer = _DAT_SCOPE.get()
+    pid = os.getpid()
+    if outer is not None and outer[0] == pid:
+        yield outer[3]
+        return
+    stats = {"reuse": reuse, "calls": 0, "parses": 0, "hits": 0,
+             "bytes_read": 0, "read_hash_seconds": 0.0, "parse_seconds": 0.0}
+    token = _DAT_SCOPE.set((pid, reuse, {}, stats))
+    try:
+        yield stats
+    finally:
+        _DAT_SCOPE.reset(token)
+
+
 def inspect_dat(path: Path) -> dict[str, int]:
-    """Return GeoIP tags and CIDR counts from the binary protobuf DAT."""
+    """Return GeoIP tags and CIDR counts, optionally reuse byte-identical parse."""
+    scope = _DAT_SCOPE.get()
+    if scope is None or scope[0] != os.getpid():
+        return _inspect_dat_bytes(path.read_bytes())
+    _, reuse, cache, stats = scope
+    start = time.perf_counter()
     data = path.read_bytes()
+    key = hashlib.sha256(data).digest()
+    stats["calls"] += 1
+    stats["bytes_read"] += len(data)
+    stats["read_hash_seconds"] += time.perf_counter() - start
+    if reuse and key in cache:
+        stats["hits"] += 1
+        return dict(cache[key])
+    stats["parses"] += 1
+    start = time.perf_counter()
+    try:
+        groups = _inspect_dat_bytes(data)
+    finally:
+        stats["parse_seconds"] += time.perf_counter() - start
+    if reuse:
+        if len(cache) >= _DAT_CACHE_LIMIT:
+            cache.pop(next(iter(cache)))
+        cache[key] = tuple(groups.items())
+    return groups
+
+
+def _inspect_dat_bytes(data: bytes) -> dict[str, int]:
     if not data:
         raise ReleaseError("Empty geoip.dat")
     groups = {}

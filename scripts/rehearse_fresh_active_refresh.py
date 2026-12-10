@@ -14,6 +14,7 @@ import time
 import isolated_publication_lifecycle as life
 import rehearse_rotation_crash as evidence_tools
 from build_cache import BUILDER, fingerprint, geoip_inputs
+from geobase_release import dat_verification_scope
 
 rb, mode, baseline, journal, retention = life.rb, life.mode, life.baseline, life.journal, life.retention
 
@@ -35,8 +36,9 @@ def checked_refresh(config, store, fixture, source, source_config, expected, *, 
         raise ValueError("Historical surrogate differs")
     start = time.monotonic()
     print("Fresh active refresh: build and handoff", flush=True)
-    first = life.refresh(config, store, fixture, source, source_config,
-                         eligible=False, builder=builder)
+    with dat_verification_scope() as first_profile:
+        first = life.refresh(config, store, fixture, source, source_config,
+                             eligible=False, builder=builder)
     first_seconds = round(time.monotonic() - start, 3)
     rotation = first["rotation"]
     decision = first["decision"]
@@ -58,8 +60,9 @@ def checked_refresh(config, store, fixture, source, source_config, expected, *, 
     cache_before = evidence_tools.snapshot_files(workspace)
     print("Fresh active refresh: repeat with verified cache", flush=True)
     start = time.monotonic()
-    repeat = life.refresh(config, store, fixture, source, source_config,
-                          eligible=False, builder=builder)
+    with dat_verification_scope() as repeat_profile:
+        repeat = life.refresh(config, store, fixture, source, source_config,
+                              eligible=False, builder=builder)
     repeat_seconds = round(time.monotonic() - start, 3)
     if (repeat["build"]["rebuilt"] or repeat["build"]["sha256"] != expected or
             repeat["rotation"] is not None or not repeat["cache_verified"] or
@@ -82,6 +85,7 @@ def checked_refresh(config, store, fixture, source, source_config, expected, *, 
     return {"old": old, "new": expected, "surrogate": fixture["sha256"],
             "refresh": first, "repeat": repeat, "audit": audit,
             "refresh_seconds": first_seconds, "repeat_seconds": repeat_seconds,
+            "verification": {"refresh": first_profile, "repeat": repeat_profile},
             "empty_cache_at_start": True, "new_hot_cold_absent_at_start": True,
             "old_hot_cold_preserved": True, "new_hot_cold_equal": True,
             "repeat_bytewise_unchanged": True, "module_unchanged": True,
