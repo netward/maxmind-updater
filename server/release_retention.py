@@ -466,12 +466,12 @@ def run(config, dry_run=False, now_ns=None, *, protect_baseline=False,
         raise ValueError("Invalid output_geoip_path")
     root = output.parent
     from publication_authority import require, marker, assert_module_clear
+    if not dry_run:
+        require(root)
     if marker(root) is not None:
         assert_module_clear(root)
         if not (transactional and protect_baseline):
             raise ValueError("Coordinated retention requires transactional protected mode")
-    if not dry_run:
-        require(root)
     if not directory(root):
         raise ValueError(f"Unsafe publication directory: {root}")
     if transactional:
