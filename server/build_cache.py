@@ -21,7 +21,7 @@ from release_retention import validate_manifest, read_json, directory, regular
 BASE = Path("/opt/maxmind-updater")
 CODE = Path(__file__).resolve().parent
 BUILDER = Path("/usr/local/bin/geoip")
-COMMON = ("build_cache.py", "geobase_release.py", "maxmind_data.py", "release_retention.py", "disk_guard.py")
+COMMON = ("publication_authority.py", "build_cache.py", "geobase_release.py", "maxmind_data.py", "release_retention.py", "disk_guard.py")
 CODE_FILES = {
     "geoip": COMMON + ("build_geoip_dat.py", "build_inputs.py", "generate_asn_groups.py"),
     "module": COMMON + ("generate_module.py",),
@@ -128,6 +128,8 @@ def sync_directory(path):
 
 def run_cached(base, config, kind, inputs, build, *, state_name=None,
                checkpoint=lambda _: None):
+    from publication_authority import require
+    require(Path(config["paths"]["output_geoip_path"]).parent, legacy=True)
     state_name = state_name or f"build-cache-{kind}.json"
     if state_name not in (f"build-cache-{kind}.json", "build-cache-maxmind-baseline.json"):
         raise ValueError("Invalid cache namespace")

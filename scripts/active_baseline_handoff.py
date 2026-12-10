@@ -69,6 +69,8 @@ def read_intent(config, root, store):
 @dat_verification_scope()
 def recover(config, store, checkpoint=lambda _: None):
     root = root_for(config, store)
+    from publication_authority import require
+    require(root)
     phase = phases(root)
     prep, path, stage = root / PREP, root / INTENT, store / PIN_STAGE
     if len(phase) > 1:
@@ -146,6 +148,8 @@ def handoff(config, store, source_config, workspace, digest, *, checkpoint=lambd
     builder/cache: the already verified hot/cold copies are authoritative.
     """
     root = root_for(config, store)
+    from publication_authority import require
+    require(root)
     retention.assert_no_handoff(root)
     if phases(root):
         raise ValueError("Unresolved publication journal")

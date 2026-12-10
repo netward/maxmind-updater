@@ -210,6 +210,8 @@ def render(country_dir: Path, asn_dir: Path, geosite: Path, ripe: Path) -> bytes
 
 
 def publish_module(content: bytes, root: Path, config: dict | None = None) -> dict:
+    from publication_authority import require
+    require(root, legacy=True)
     checksum = hashlib.sha256(content).hexdigest()
     releases = root / "module-releases"
     require_space(config if config is not None else {}, "before module publication", [
@@ -262,6 +264,8 @@ def run(base: Path, config: dict) -> None:
     if country_source(config) != "maxmind":
         raise ValueError("RU module requires build.country_source: maxmind")
     root = Path(config["paths"]["output_geoip_path"]).parent
+    from publication_authority import require
+    require(root, legacy=True)
     # Keep external datasets on the same managed private staging filesystem
     # as CSV extraction; never require a large reserve on a small /tmp tmpfs.
     work = base / "work"
