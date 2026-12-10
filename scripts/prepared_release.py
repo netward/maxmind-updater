@@ -185,6 +185,9 @@ def validate_record(locks, record):
 
 
 def move(src, dst):
+    from publication_authority import guard_store_path
+    guard_store_path(src)
+    guard_store_path(dst)
     if rb.present(dst) or src.stat().st_dev != dst.parent.stat().st_dev:
         raise ValueError("Unsafe prepared rename")
     os.rename(src, dst)
@@ -197,6 +200,8 @@ def recover(locks, *, checkpoint=lambda _: None):
     """Publication lock only. Never resumes an uncommitted publication."""
     locks.require("publication")
     root = life.isolated_root(locks.config, locks.store)
+    from publication_authority import require
+    require(root)
     path, prep = locks.directory / INTENT, locks.directory / PREP
     if not pending(locks):
         return None
@@ -271,6 +276,8 @@ def publish_sealed(locks, token, seal, source_config, workspace, *, checkpoint=l
     locks.require("prepare", "publication")
     assert_clear(locks)
     root = life.isolated_root(locks.config, locks.store)
+    from publication_authority import require
+    require(root)
     stage = check_seal(locks, token, seal)
     digest = seal["digest"]
     _, targets = paths_for(locks, digest)

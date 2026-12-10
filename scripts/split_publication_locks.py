@@ -93,6 +93,24 @@ class SplitLocks:
             os.chmod(self.generation, 0o600)
             rb.fsync_dir(self.directory)
 
+    def enable_authority(self):
+        """Explicit isolated-only enrollment, never installed production."""
+        from publication_authority import MARKER, SCHEMA, marker
+        root = life.isolated_root(self.config, self.store)
+        with self.lock("prepare"), self.lock("publication"):
+            self.state()
+            if marker(root) is not None:
+                return False
+            self.fence()
+            # A torn exclusive marker fails closed, not repaired automatically.
+            with (root / MARKER).open("xb") as handle:
+                os.fchmod(handle.fileno(), 0o600)
+                handle.write(_json_bytes(SCHEMA))
+                handle.flush()
+                os.fsync(handle.fileno())
+            rb.fsync_dir(root)
+            return True
+
     def read_generation(self):
         self.require("publication")
         if life.journal.file_hash(self.generation) is None:
@@ -156,7 +174,9 @@ class SplitLocks:
             if expected["generation"] != self.read_generation() or expected != self.state():
                 raise StalePreparation("Publication changed during preparation")
             generation = self.fence()
-            result = operation()
+            from publication_authority import authorized
+            with authorized(self, life.isolated_root(self.config, self.store), generation):
+                result = operation()
             return {"generation": generation, "lock_wait_seconds": wait, "result": result}
 
     @dat_verification_scope()
@@ -171,11 +191,13 @@ class SplitLocks:
                 fence_seconds = time.monotonic() - phase
                 from prepared_release import recover
                 phase = time.monotonic()
-                prepared = recover(self)
-                recovery_seconds = time.monotonic() - phase
-                phase = time.monotonic()
-                result = life.fallback(self.config, self.store, fixture)
-                fallback_seconds = time.monotonic() - phase
+                from publication_authority import authorized
+                with authorized(self, life.isolated_root(self.config, self.store), generation):
+                    prepared = recover(self)
+                    recovery_seconds = time.monotonic() - phase
+                    phase = time.monotonic()
+                    result = life.fallback(self.config, self.store, fixture)
+                    fallback_seconds = time.monotonic() - phase
             stats = {k: profile[k] - before[k] for k in profile if k != "reuse"}
             stats["reuse"] = profile["reuse"]
         return {"generation": generation, "lock_wait_seconds": wait,

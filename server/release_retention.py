@@ -403,6 +403,8 @@ def recover_pending(config, *, checkpoint=lambda _: None):
     if not output.is_absolute() or output.name != "geoip.dat":
         raise ValueError("Invalid output_geoip_path")
     root = output.parent
+    from publication_authority import require
+    require(root)
     private_transaction_root(root)
     protected = {protected_baseline(root)}
     if not deletion_pending(root):
@@ -452,6 +454,11 @@ def run(config, dry_run=False, now_ns=None, *, protect_baseline=False,
     if not output.is_absolute() or output.name != "geoip.dat":
         raise ValueError("Invalid output_geoip_path")
     root = output.parent
+    from publication_authority import require, marker
+    if not dry_run:
+        require(root)
+        if marker(root) is not None and not (transactional and protect_baseline):
+            raise ValueError("Coordinated retention requires transactional protected mode")
     if not directory(root):
         raise ValueError(f"Unsafe publication directory: {root}")
     if transactional:

@@ -20,6 +20,8 @@ rb, baseline, journal = mode.rb, mode.baseline, mode.journal
 
 
 def clear_scratch(dest):
+    from publication_authority import guard_store_path
+    guard_store_path(dest)
     if not rb.directory(dest.parent):
         raise ValueError("Unsafe release parent")
     # A deterministic scratch name makes a killed copy retryable. Only
@@ -71,6 +73,8 @@ def rotate(config, store, fixture, source_config, workspace, digest, *, checkpoi
     in the private sibling workspace. This is not a production entrypoint.
     """
     root = baseline.store_root(config, store)
+    from publication_authority import require
+    require(root)
     source_root = rb.root_for(source_config).resolve()
     if (root == source_root or root.is_relative_to(source_root)
             or source_root.is_relative_to(root)

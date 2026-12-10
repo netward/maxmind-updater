@@ -69,6 +69,8 @@ def switch_isolated(config, digest):
     abrupt death can leave a partial flat switch and a staging directory.
     """
     root = root_for(config)
+    from publication_authority import require
+    require(root, legacy=True)
     before = output_snapshot(config, "geoip")
     previous = before["geoip.dat"]
     target, manifest = release(root, digest, config)
@@ -133,6 +135,8 @@ def switch_isolated(config, digest):
 
 
 def copy_release(src, dst, names):
+    from publication_authority import guard_store_path
+    guard_store_path(dst)
     if not directory(src) or {p.name for p in src.iterdir()} != names or not all(regular(src / n) for n in names):
         raise ValueError("Unsafe release copy")
     dst.mkdir(parents=True)

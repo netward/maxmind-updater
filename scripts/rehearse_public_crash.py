@@ -228,6 +228,8 @@ def verify(config, root, intent, side):
 
 def recover(config, checkpoint=lambda _: None, *, _handoff=False):
     root = root_for(config)
+    from publication_authority import require
+    require(root)
     if not _handoff:
         assert_no_handoff(root)
     phases = [name for name in (PREPARING, PENDING, DONE) if present(root / name)]
@@ -252,6 +254,8 @@ def recover(config, checkpoint=lambda _: None, *, _handoff=False):
 
 def switch(config, digest, checkpoint=lambda _: None, *, _handoff=False):
     root = root_for(config)
+    from publication_authority import require
+    require(root)
     if not _handoff:
         assert_no_handoff(root)
     assert_no_deletion(root)

@@ -282,6 +282,8 @@ def publish(dat: Path, output_path: Path, config: dict, report_path: Path,
         raise ReleaseError("Refusing symlink output_geoip_path")
 
     root = output_path.parent
+    from publication_authority import require
+    require(root, legacy=True)
     releases = root / "releases"
     # Budget a complete immutable release, flat replacement and old flat
     # backup, plus metadata. Grouping by filesystem avoids double counting
