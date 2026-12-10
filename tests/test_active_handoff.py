@@ -31,6 +31,19 @@ class ActiveHandoffTests(unittest.TestCase):
                                         f.source_config, f.workspace, f.new, point)
                 self.assertEqual(result["recovered"], f.new if point in crash.POST else f.pin["sha256"])
                 self.assertTrue(result["writers_blocked"])
+                self.assertEqual(set(result["phase_seconds"]), {
+                    "initial_validation", "sigkill", "writer_guards", "recovery",
+                    "recovery_postcheck", "retry", "final_audit"})
+                self.assertEqual(result["phase_seconds"]["recovery"], result["recovery_seconds"])
+                self.assertTrue(all(v >= 0 for v in result["phase_seconds"].values()))
+
+    def test_single_checkpoint_per_service(self):
+        for point in crash.POINTS:
+            self.assertEqual(crash.single_point([point]), point)
+        for points in ([], ["bad"], list(crash.POINTS), [crash.POINTS[0]] * 2):
+            with self.subTest(points=points):
+                with self.assertRaisesRegex(ValueError, "exactly one"):
+                    crash.single_point(points)
 
     def test_corrupt_new_cold_before_recovery_fails_closed(self):
         f = self.fresh()

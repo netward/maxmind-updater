@@ -28,3 +28,21 @@ current input fingerprint before handoff; unit orchestration uses
 synthetic builder fixtures. No production activation, real promotion,
 arbitrary power-loss guarantee or fallback SLA. Next: installed writer
 migration, lock separation and deployment contract.
+
+## Host acceptance protocol after the 60-minute timeout
+
+Run exactly one --point per transient service. Multiple points are rejected
+before acquiring the updater lock. Each invocation verifies source/evidence
+before emitting its standalone JSON with one case. The operator must retain
+stdout as a temporary file, validate the successful service exit and case
+postconditions, then rename to a checkpoint-specific final JSON. Never mark
+partial output as accepted. Retain the logs; failed attempts remain separate.
+Combine seven validated reports from the same checkout and fixture identity;
+use an operator-selected batch directory, never reuse an old revision's PASS.
+Release the global updater lock between cases; run only when sufficiently
+far from a scheduled cycle. Phase timing logs are flushed after each phase,
+and JSON includes fixture_setup, initial_validation, sigkill, writer_guards,
+recovery, recovery_postcheck, retry, final_audit and overall elapsed_seconds.
+These changes do not weaken validation or change the handoff algorithm.
+The original timeout is not a complete acceptance: six cases appear to have
+finished but no final JSON was emitted, and the seventh was interrupted.

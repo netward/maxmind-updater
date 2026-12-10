@@ -24,6 +24,19 @@ POINTS = ("handoff-preparing", "handoff-intent", "journal-version.json",
 POST = set(POINTS[3:])
 
 
+def single_point(points):
+    if len(points) != 1 or points[0] not in POINTS:
+        raise ValueError("Select exactly one --point per service invocation")
+    return points[0]
+
+
+def phase_done(point, phase, start, timings):
+    seconds = round(time.monotonic() - start, 3)
+    timings[phase] = seconds
+    print(f"Active handoff {point}: {phase} complete ({seconds:.3f}s)", flush=True)
+    return seconds
+
+
 def kill_at(config, store, source_config, workspace, digest, point):
     pid = os.fork()
     if pid == 0:
@@ -44,13 +57,19 @@ def kill_at(config, store, source_config, workspace, digest, point):
 def exercise(config, store, fixture, source_config, workspace, digest, point):
     if point not in POINTS:
         raise ValueError("Unknown handoff checkpoint")
+    timings = {}
+    start = time.monotonic()
     root = hand.root_for(config, store)
     old = baseline.inspect(config, store)
     module = rb.output_snapshot(config, "module")
     before = rb.output_snapshot(config, "geoip")
     if before["geoip.dat"] != old["sha256"] or digest in (old["sha256"], fixture["sha256"]):
         raise ValueError("Expected active baseline and distinct new digest")
+    phase_done(point, "initial_validation", start, timings)
+    start = time.monotonic()
     kill_at(config, store, source_config, workspace, digest, point)
+    phase_done(point, "sigkill", start, timings)
+    start = time.monotonic()
     if not retention.handoff_pending(root):
         raise ValueError("Handoff guard absent after crash")
     for operation in (lambda: mode.plan(config, store, fixture),
@@ -66,9 +85,11 @@ def exercise(config, store, fixture, source_config, workspace, digest, point):
                 raise
         else:
             raise ValueError("Writer permitted during handoff")
+    phase_done(point, "writer_guards", start, timings)
     start = time.monotonic()
     recovered = life.startup(config, store)
-    seconds = round(time.monotonic() - start, 3)
+    seconds = phase_done(point, "recovery", start, timings)
+    start = time.monotonic()
     expected = digest if point in POST else old["sha256"]
     action = "discard-preparing" if point == "handoff-preparing" else "roll-forward" if point in POST else "rollback"
     if (recovered["handoff"] != {"action": action, "sha256": expected} or
@@ -79,7 +100,11 @@ def exercise(config, store, fixture, source_config, workspace, digest, point):
         raise ValueError("Rollback did not restore original endpoints")
     if life.startup(config, store)["handoff"] is not None:
         raise ValueError("Recovery not idempotent")
+    phase_done(point, "recovery_postcheck", start, timings)
+    start = time.monotonic()
     retry = hand.handoff(config, store, source_config, workspace, digest)
+    phase_done(point, "retry", start, timings)
+    start = time.monotonic()
     if retry["changed"] != (point not in POST) or baseline.inspect(config, store)["sha256"] != digest:
         raise ValueError("Handoff retry mismatch")
     if (rb.output_snapshot(config, "geoip")["geoip.dat"] != digest or
@@ -88,13 +113,17 @@ def exercise(config, store, fixture, source_config, workspace, digest, point):
             mode.hashes(store / "releases" / old["sha256"]) != old["files"] or
             retention.handoff_pending(root) or hand.phases(root)):
         raise ValueError("Handoff final audit mismatch")
+    phase_done(point, "final_audit", start, timings)
     return {"checkpoint": point, "signal": "SIGKILL", "recovered": expected,
+            "phase_seconds": timings,
             "action": action, "recovery_seconds": seconds, "retry_changed": retry["changed"],
             "writers_blocked": True, "old_preserved": True, "module_unchanged": True,
             "idempotent": True, "active": digest, "pin": digest, "journal_clear": True}
 
 
 def rehearsal(config, evidence, parent, points):
+    point = single_point(points)
+    service_start = time.monotonic()
     if evidence.resolve() != evidence or not evidence.name.startswith("mmu-public-rollback-"):
         raise ValueError("Expected canonical PR43 evidence")
     before = evidence_tools.snapshot_files(evidence)
@@ -117,6 +146,7 @@ def rehearsal(config, evidence, parent, points):
         raise ValueError("Historical independent cache evidence mismatch")
     cases = []
     for point in points:
+        setup_start = time.monotonic()
         print("Active handoff case: " + point, flush=True)
         rb.require_space(config, "before handoff copy", [(parent, sum(
             (evidence / name).stat().st_size for name in before) + rb.MIB)])
@@ -131,7 +161,10 @@ def rehearsal(config, evidence, parent, points):
             raise ValueError("Historical pin setup failed")
         fixture = {"sha256": other, "files": mode.hashes(root / "releases" / other)}
         cache_before = evidence_tools.snapshot_files(workspace)
+        setup_seconds = round(time.monotonic() - setup_start, 3)
+        print(f"Active handoff {point}: fixture_setup complete ({setup_seconds:.3f}s)", flush=True)
         result = exercise(local, store, fixture, config, workspace, new, point)
+        result["phase_seconds"]["fixture_setup"] = setup_seconds
         if evidence_tools.snapshot_files(workspace) != cache_before:
             raise ValueError("Handoff modified independent cache")
         result.update(workspace=str(work), cache_unchanged=True)
@@ -139,7 +172,10 @@ def rehearsal(config, evidence, parent, points):
     if evidence_tools.snapshot_files(evidence) != before or any(
             rb.output_snapshot(config, k) != v for k, v in live.items()):
         raise ValueError("Source or evidence changed")
+    elapsed = round(time.monotonic() - service_start, 3)
+    print(f"Active handoff {point}: source/evidence audit PASS ({elapsed:.3f}s total)", flush=True)
     return {"schema_version": 1, "scope": "isolated-active-baseline-handoff",
+            "elapsed_seconds": elapsed,
             "old": old, "new": new, "surrogate": other, "cases": cases,
             "historical_prepared_fixture": True, "source_unchanged": True,
             "evidence_unchanged": True, "promotion_authorized": False}
@@ -151,6 +187,10 @@ def main():
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--point", action="append", choices=POINTS, required=True)
     args = parser.parse_args()
+    try:
+        single_point(args.point)
+    except ValueError as exc:
+        parser.error(str(exc))
     try:
         with rb.LOCK.open("a") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
