@@ -125,28 +125,181 @@ def check_seal(locks, token, seal):
     return stage
 
 
-def publish_sealed(locks, token, seal, source_config, workspace):
-    """Only import under the generation fence. No CSV reads or build here.
+INTENT = ".prepared-import.json"
+PREP = ".prepared-import.preparing"
 
-    A killed import can leave an unreferenced hot/cold copy. This prototype
-    rejects existing destinations and requires a separate restart protocol.
-    """
+
+def pending(locks):
+    return any(rb.present(locks.directory / name) for name in (INTENT, PREP))
+
+
+def assert_clear(locks):
+    if pending(locks):
+        raise ValueError("Unresolved prepared import; emergency recovery required")
+
+
+def paths_for(locks, digest):
+    root = life.isolated_root(locks.config, locks.store)
+    stage = root.parent / "prepared-release"
+    journal.private_dir(stage)
+    return stage, [(stage / "hot", root / "releases" / digest),
+                   (stage / "cold", locks.store / "releases" / digest)]
+
+
+def validate_record(locks, record):
+    root = life.isolated_root(locks.config, locks.store)
+    if (set(record) != {"schema_version", "generation", "seal", "module", "geoip"} or
+            type(record["schema_version"]) is not int or record["schema_version"] != 1 or
+            type(record["generation"]) is not int or
+            not 0 < record["generation"] <= locks.read_generation()):
+        raise ValueError("Invalid prepared import intent")
+    seal = record["seal"]
+    if (not isinstance(seal, dict) or set(seal) != {"schema_version", "digest", "previous_pin", "files"} or
+            type(seal["schema_version"]) is not int or seal["schema_version"] != 1 or
+            not isinstance(seal["digest"], str) or not rb.DIGEST.fullmatch(seal["digest"]) or
+            not isinstance(seal["files"], dict) or set(seal["files"]) != rb.GEO_FILES or
+            any(not isinstance(v, str) or not rb.DIGEST.fullmatch(v) for v in seal["files"].values()) or
+            seal["files"]["geoip.dat"] != seal["digest"]):
+        raise ValueError("Invalid prepared import seal")
+    old = seal["previous_pin"]
+    life.handoff.verify_pin(locks.config, root, locks.store, old)
+    if old["sha256"] == seal["digest"] or record["geoip"].get("geoip.dat") != old["sha256"]:
+        raise ValueError("Prepared import old endpoint mismatch")
+    if rb.output_snapshot(locks.config, "module") != record["module"]:
+        raise ValueError("Prepared import module changed")
+    stage, targets = paths_for(locks, seal["digest"])
+    journal.file_hash(stage / "seal.json")
+    if life.retention.read_json(stage / "seal.json") != seal:
+        raise ValueError("Prepared import seal changed")
+    locations = []
+    for src, dst in targets:
+        if rb.present(src) == rb.present(dst):
+            raise ValueError("Prepared copy missing or duplicated")
+        folder = src if rb.present(src) else dst
+        if folder.resolve() != folder or mode.hashes(folder) != seal["files"]:
+            raise ValueError("Prepared copy changed")
+        if any((folder / n).lstat().st_mode & 0o222 for n in rb.GEO_FILES):
+            raise ValueError("Prepared copy writable")
+        locations.append(folder)
+    return stage, targets, locations
+
+
+def move(src, dst):
+    if rb.present(dst) or src.stat().st_dev != dst.parent.stat().st_dev:
+        raise ValueError("Unsafe prepared rename")
+    os.rename(src, dst)
+    rb.fsync_dir(dst.parent)
+    rb.fsync_dir(src.parent)
+
+
+@dat_verification_scope()
+def recover(locks, *, checkpoint=lambda _: None):
+    """Publication lock only. Never resumes an uncommitted publication."""
+    locks.require("publication")
+    root = life.isolated_root(locks.config, locks.store)
+    path, prep = locks.directory / INTENT, locks.directory / PREP
+    if not pending(locks):
+        return None
+    if life.retention.deletion_pending(root):
+        raise ValueError("Prepared import conflicts with retention")
+    if rb.present(prep):
+        if rb.present(path) or life.retention.handoff_pending(root) or life.handoff.phases(root):
+            raise ValueError("Conflicting prepared import preparation")
+        # No import occurs before the intent rename. Even a torn PREP is
+        # only scratch; verify the coherent old endpoint and staged copies.
+        journal.file_hash(prep)
+        pin = life.baseline.inspect(locks.config, locks.store)
+        life.handoff.verify_pin(locks.config, root, locks.store, pin)
+        geo = rb.output_snapshot(locks.config, "geoip")
+        stage = root.parent / "prepared-release"
+        journal.private_dir(stage)
+        journal.file_hash(stage / "seal.json")
+        seal = life.retention.read_json(stage / "seal.json")
+        record = {"schema_version": 1, "generation": locks.read_generation(),
+                  "seal": seal, "geoip": geo, "module": rb.output_snapshot(locks.config, "module")}
+        _, targets, locations = validate_record(locks, record)
+        if pin != seal["previous_pin"] or any(loc != src for loc, (src, _) in zip(locations, targets)):
+            raise ValueError("Prepared scratch has unexpected imported copy")
+        prep.unlink()
+        rb.fsync_dir(locks.directory)
+        return {"action": "discard-preparing", "sha256": pin["sha256"]}
+    journal.file_hash(path)
+    record = life.retention.read_json(path)
+    stage, targets, locations = validate_record(locks, record)
+    seal = record["seal"]
+    old = seal["previous_pin"]
+    new = {"schema_version": 1, "sha256": seal["digest"], "files": seal["files"]}
+    hand = life.handoff
+    phases = hand.phases(root)
+    if life.retention.handoff_pending(root):
+        if any(loc != dst for loc, (_, dst) in zip(locations, targets)):
+            raise ValueError("Nested handoff before complete import")
+        if rb.present(root / hand.INTENT):
+            nested = hand.read_intent(locks.config, root, locks.store)
+            if nested != {"schema_version": 1, "old": old, "new": new, "module": record["module"]}:
+                raise ValueError("Nested handoff differs from prepared intent")
+        elif not rb.present(root / hand.PREP):
+            raise ValueError("Unexpected nested handoff state")
+        hand.recover(locks.config, locks.store)
+    elif phases:
+        raise ValueError("Unrelated publication journal during prepared import")
+    active = rb.output_snapshot(locks.config, "geoip")
+    pin = life.baseline.inspect(locks.config, locks.store)
+    if active["geoip.dat"] == old["sha256"] and pin == old:
+        if active != record["geoip"]:
+            raise ValueError("Prepared rollback endpoints changed")
+        for (src, dst), loc in zip(targets, locations):
+            if loc == dst:
+                move(dst, src)
+                checkpoint("rollback-" + src.name)
+        action = "rollback"
+    elif active["geoip.dat"] == new["sha256"] and pin == new:
+        if any(loc != dst for loc, (_, dst) in zip(locations, targets)):
+            raise ValueError("Committed prepared release incomplete")
+        life.handoff.verify_pin(locks.config, root, locks.store, new)
+        action = "roll-forward"
+    else:
+        raise ValueError("Unrecognized prepared import endpoint")
+    checkpoint("recovery-before-cleanup")
+    path.unlink()
+    rb.fsync_dir(locks.directory)
+    return {"action": action, "sha256": pin["sha256"]}
+
+
+def publish_sealed(locks, token, seal, source_config, workspace, *, checkpoint=lambda _: None):
+    """Import under generation fence, with persistent in-flight release lease."""
     locks.require("prepare", "publication")
+    assert_clear(locks)
     root = life.isolated_root(locks.config, locks.store)
     stage = check_seal(locks, token, seal)
     digest = seal["digest"]
-    targets = [(stage / "hot", root / "releases" / digest),
-               (stage / "cold", locks.store / "releases" / digest)]
+    _, targets = paths_for(locks, digest)
     for src, dst in targets:
         if (rb.present(dst) or not rb.directory(dst.parent) or
                 src.stat().st_dev != dst.parent.stat().st_dev):
             raise ValueError("Prepared import requires absent same-filesystem target")
-    # All checks before either rename; cooperating writers hold publication lock.
+    if (locks.read_generation() != token["generation"] + 1 or
+            token["geoip"]["geoip.dat"] != token["pin"]["sha256"] or
+            life.baseline.inspect(locks.config, locks.store) != token["pin"] or
+            any(rb.output_snapshot(locks.config, k) != token[k] for k in ("geoip", "module"))):
+        raise ValueError("Prepared import requires fenced active pinned MaxMind")
+    record = {"schema_version": 1, "generation": locks.read_generation(),
+              "seal": seal, "geoip": token["geoip"], "module": token["module"]}
+    prep, path = locks.directory / PREP, locks.directory / INTENT
+    life.handoff.write_stage(prep, record)
+    checkpoint("import-preparing")
+    os.rename(prep, path)
+    rb.fsync_dir(locks.directory)
+    checkpoint("import-intent")
     start = time.monotonic()
     for src, dst in targets:
-        os.rename(src, dst)
-        rb.fsync_dir(dst.parent)
-        rb.fsync_dir(stage)
+        move(src, dst)
+        checkpoint(src.name + "-imported")
     imported = round(time.monotonic() - start, 6)
-    result = life.handoff.handoff(locks.config, locks.store, source_config, workspace, digest)
+    result = life.handoff.handoff(locks.config, locks.store, source_config, workspace, digest,
+                                  checkpoint=checkpoint)
+    checkpoint("handoff-complete")
+    outcome = recover(locks)
+    if outcome != {"action": "roll-forward", "sha256": digest}:
+        raise ValueError("Prepared import did not commit")
     return {**result, "import_seconds": imported, "prepared_import": True}
