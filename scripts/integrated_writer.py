@@ -101,14 +101,16 @@ def resume(locks, source, source_config, sources, builder, *, checkpoint=lambda 
         r.prepared.check_seal(locks, state, geo)
         checkpoint("before-geo")
         committed = locks.commit(state, lambda: r.prepared.publish_sealed(
-            locks, state, geo, source_config, workspace))
+            locks, state, geo, source_config, workspace,
+            checkpoint=lambda name: checkpoint("geo:" + name)))
         checkpoint("after-geo")
         state = locks.capture()
         if state["generation"] != committed["generation"] or phase(locks, state, record) != "after-geo":
             raise StalePreparation("Integrated cycle changed after GeoIP")
     if initial != "after-module":
         r.verify_module(locks, snap, source_config, sources, mod)
-        locks.commit(state, lambda: r.module.publish(locks, r.sealed_bytes(locks, mod)))
+        locks.commit(state, lambda: r.module.publish(locks, r.sealed_bytes(locks, mod),
+            checkpoint=lambda name: checkpoint("module:" + name)))
         checkpoint("after-module")
     final = locks.capture()
     if phase(locks, final, record) != "after-module":
