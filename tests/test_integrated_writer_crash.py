@@ -65,3 +65,42 @@ class IntegratedWriterCrashTests(unittest.TestCase):
         self.assertFalse(result["intent_clear"])
         self.assertEqual(result["emergency"]["generation"], 4)
         self.assertFalse(result["emergency"]["fallback"]["decision"]["changed"])
+
+
+    def check_nested(self, point, action, geo_new, mod_new):
+        result = self.execute(point, emergency=True)
+        self.assertEqual(result["scenario"], "integrated-nested-crash")
+        self.assertEqual(result["scope"], "isolated-integrated-nested-crash")
+        self.assertEqual(result["nested_action"], action)
+        self.assertEqual(result["generation_after_crash"], 3 if point.startswith("geo:") else 4)
+        self.assertEqual(result["generation"], result["generation_after_crash"] + 1)
+        self.assertEqual(result["geo_after_recovery"], result["new"] if geo_new else result["old"])
+        self.assertEqual(result["module_after_recovery"], result["new_module"] if mod_new else result["old_module"])
+        self.assertTrue(result["lower_journals_clear"])
+        self.assertTrue(result["stale_rejected"])
+        self.assertFalse(result["intent_clear"])
+        self.assertFalse(result["promotion_authorized"])
+
+    def test_nested_geo_preparing(self):
+        self.check_nested("geo:import-preparing", "discard-preparing", False, False)
+
+    def test_nested_geo_hot_import(self):
+        self.check_nested("geo:hot-imported", "rollback", False, False)
+
+    def test_nested_geo_cold_import(self):
+        self.check_nested("geo:cold-imported", "rollback", False, False)
+
+    def test_nested_geo_handoff_intent(self):
+        self.check_nested("geo:handoff-intent", "rollback", False, False)
+
+    def test_nested_geo_pointer_committed(self):
+        self.check_nested("geo:publication-committed", "roll-forward", True, False)
+
+    def test_nested_module_preparing(self):
+        self.check_nested("module:intent-preparing", "discard-preparing", True, False)
+
+    def test_nested_module_partial_flat(self):
+        self.check_nested("module:module.txt", "rollback", True, False)
+
+    def test_nested_module_pointer_committed(self):
+        self.check_nested("module:module-latest.json", "roll-forward", True, True)
