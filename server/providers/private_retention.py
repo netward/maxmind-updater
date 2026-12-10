@@ -189,9 +189,8 @@ def run(root, config, dry_run=True, *, candidates=True, releases=True, current=N
         # A standalone build may hold a run-local lock rather than updater lock.
         for path in plans:
             if path.parent == root:
-                fd = os.open(path / ".candidate.lock", os.O_RDONLY | os.O_NOFOLLOW)
-                lock = stack.enter_context(os.fdopen(fd, "rb"))
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                from private_lease import private_lease
+                stack.enter_context(private_lease(path, "candidate", create=False))
                 candidate_record(path)
             else:
                 release_record(path)

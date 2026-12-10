@@ -13,14 +13,14 @@ SOURCE="$REPO_ROOT/server"
 DEST="/opt/maxmind-updater"
 
 for file in downloader.py verify.py extract.py generate_asn_groups.py \
-            build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py generate_module.py release_retention.py build_cache.py disk_guard.py config.yaml bin/update-all.sh bin/sync-providers.sh bin/private-cycle.sh .env.example geodb-stage.env.example; do
+            build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py generate_module.py publication_authority.py release_leases.py release_retention.py build_cache.py disk_guard.py config.yaml bin/update-all.sh bin/sync-providers.sh bin/private-cycle.sh .env.example geodb-stage.env.example; do
   if [[ ! -f "$SOURCE/$file" ]]; then
     echo "Missing source file: $SOURCE/$file" >&2
     exit 1
   fi
 done
 
-for file in build_candidate.py managed_candidate.py sync_providers.py rpki_guard.py routinator_health.py rpki_disk.py rpki_snapshot.py rpki_lifecycle.py rpki_pipeline.py private_cycle.py private_publication.py private_retention.py staged_publication.py compare_providers.py reconcile_providers.py organization_policy.py organization-policy.json fetch_providers.py fetch_bgp.py import_evidence.py; do
+for file in private_lease.py build_candidate.py managed_candidate.py sync_providers.py rpki_guard.py routinator_health.py rpki_disk.py rpki_snapshot.py rpki_lifecycle.py rpki_pipeline.py private_cycle.py private_publication.py private_retention.py staged_publication.py compare_providers.py reconcile_providers.py organization_policy.py organization-policy.json fetch_providers.py fetch_bgp.py import_evidence.py; do
   [[ -f "$SOURCE/providers/$file" ]] || { echo "Missing provider file: $file" >&2; exit 1; }
 done
 
@@ -74,11 +74,11 @@ fi
 
 echo '[3/5] Installing application files'
 for file in downloader.py verify.py extract.py generate_asn_groups.py \
-            build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py generate_module.py release_retention.py build_cache.py disk_guard.py; do
+            build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py generate_module.py publication_authority.py release_leases.py release_retention.py build_cache.py disk_guard.py; do
   install -m 0755 "$SOURCE/$file" "$DEST/$file"
 done
 install -d -m 0700 "$DEST/providers"
-for file in build_candidate.py managed_candidate.py sync_providers.py rpki_guard.py routinator_health.py rpki_disk.py rpki_snapshot.py rpki_lifecycle.py rpki_pipeline.py private_cycle.py private_publication.py private_retention.py staged_publication.py compare_providers.py reconcile_providers.py organization_policy.py fetch_providers.py fetch_bgp.py import_evidence.py; do
+for file in private_lease.py build_candidate.py managed_candidate.py sync_providers.py rpki_guard.py routinator_health.py rpki_disk.py rpki_snapshot.py rpki_lifecycle.py rpki_pipeline.py private_cycle.py private_publication.py private_retention.py staged_publication.py compare_providers.py reconcile_providers.py organization_policy.py fetch_providers.py fetch_bgp.py import_evidence.py; do
   install -m 0700 "$SOURCE/providers/$file" "$DEST/providers/$file"
 done
 install -m 0600 "$SOURCE/providers/organization-policy.json" "$DEST/providers/organization-policy.json"
