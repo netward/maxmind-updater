@@ -201,7 +201,7 @@ def exercise(config, store, fixture, source, source_config, expected, *, builder
             "handoff_clear": True, "promotion_authorized": False}
 
 
-def rehearsal(config, source, evidence, parent, *, builder=BUILDER):
+def rehearsal(config, source, evidence, parent, *, builder=BUILDER, exercise_fn=exercise):
     if evidence.resolve() != evidence or not evidence.name.startswith("mmu-public-rollback-"):
         raise ValueError("Expected canonical historical evidence")
     before = evidence_tools.snapshot_files(evidence)
@@ -235,7 +235,7 @@ def rehearsal(config, source, evidence, parent, *, builder=BUILDER):
     rb.fsync_dir(work)
     fixture = {"sha256": others[0], "files": mode.hashes(root / "releases" / others[0])}
     mode.apply(local, store, fixture, "candidate", eligible=True)
-    result = exercise(local, store, fixture, source, config, expected, builder=builder)
+    result = exercise_fn(local, store, fixture, source, config, expected, builder=builder)
     if (evidence_tools.snapshot_files(evidence) != before or
             input_mark(source, config, builder) != mark or
             any(rb.output_snapshot(config, k) != v for k, v in live.items())):
