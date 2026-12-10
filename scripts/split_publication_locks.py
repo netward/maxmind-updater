@@ -40,7 +40,7 @@ class SplitLocks:
         self._pid = os.getpid()
 
     @contextmanager
-    def lock(self, name, *, timeout=60):
+    def lock(self, name, *, timeout=60, on_contended=None):
         if self._pid != os.getpid():
             raise ValueError("Construct a new coordinator after fork")
         if (name not in ("prepare", "publication") or
@@ -57,11 +57,15 @@ class SplitLocks:
             if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or
                     st.st_nlink != 1 or st.st_mode & 0o077):
                 raise ValueError("Unsafe lock inode")
+            notified = False
             while True:
                 try:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     break
                 except BlockingIOError:
+                    if not notified and on_contended is not None:
+                        notified = True
+                        on_contended()
                     remaining = timeout - (time.monotonic() - start)
                     if remaining <= 0:
                         raise LockTimeout("Timed out waiting for " + name)
@@ -156,14 +160,28 @@ class SplitLocks:
             return {"generation": generation, "lock_wait_seconds": wait, "result": result}
 
     @dat_verification_scope()
-    def emergency(self, fixture, *, timeout=60):
+    def emergency(self, fixture, *, timeout=60, on_contended=None):
         """Never acquire preparation lock, invalidate even no-op requests."""
         start = time.monotonic()
-        with self.lock("publication", timeout=timeout) as wait:
-            generation = self.fence()
-            from prepared_release import recover
-            prepared = recover(self)
-            result = life.fallback(self.config, self.store, fixture)
+        with dat_verification_scope() as profile:
+            before = dict(profile)
+            with self.lock("publication", timeout=timeout, on_contended=on_contended) as wait:
+                phase = time.monotonic()
+                generation = self.fence()
+                fence_seconds = time.monotonic() - phase
+                from prepared_release import recover
+                phase = time.monotonic()
+                prepared = recover(self)
+                recovery_seconds = time.monotonic() - phase
+                phase = time.monotonic()
+                result = life.fallback(self.config, self.store, fixture)
+                fallback_seconds = time.monotonic() - phase
+            stats = {k: profile[k] - before[k] for k in profile if k != "reuse"}
+            stats["reuse"] = profile["reuse"]
         return {"generation": generation, "lock_wait_seconds": wait,
                 "elapsed_seconds": round(time.monotonic() - start, 3),
-                "fallback": result, "prepared_recovery": prepared}
+                "fallback": result, "prepared_recovery": prepared,
+                "fence_seconds": round(fence_seconds, 6),
+                "prepared_recovery_seconds": round(recovery_seconds, 6),
+                "fallback_seconds": round(fallback_seconds, 6),
+                "verification": stats}

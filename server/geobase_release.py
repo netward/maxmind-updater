@@ -12,7 +12,6 @@ import hashlib
 from contextlib import contextmanager
 from contextvars import ContextVar
 import time
-import ipaddress
 import json
 import os
 from pathlib import Path
@@ -88,7 +87,9 @@ def _validate_cidr(message: bytes) -> None:
         raise ReleaseError("Malformed CIDR in GeoIP DAT")
     if prefix > len(address) * 8:
         raise ReleaseError("Invalid CIDR prefix in GeoIP DAT")
-    ipaddress.ip_address(address)
+    # Every 4- or 16-byte sequence is a valid packed IPv4/IPv6 address.
+    # Length and prefix checks above are sufficient; allocating an IP
+    # object per CIDR adds no validation of the protobuf payload.
 
 
 # Opt-in only: no persistent trust records, no path/mtime cache. A nested

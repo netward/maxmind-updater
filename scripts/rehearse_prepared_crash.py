@@ -127,7 +127,7 @@ def exercise(config, store, fixture, source_config, workspace, digest, point):
             "module_unchanged": True, "old_preserved": True, "promotion_authorized": False}
 
 
-def rehearsal(config, evidence, parent, point):
+def rehearsal(config, evidence, parent, point, *, exercise_fn=exercise):
     if evidence.resolve() != evidence or not evidence.name.startswith("mmu-concurrent-build-"):
         raise ValueError("Expected accepted PR55 workspace")
     before = evidence_tools.snapshot_files(evidence)
@@ -161,7 +161,7 @@ def rehearsal(config, evidence, parent, point):
                      (store / "releases" / digest, work / "seed-cold")):
         prepared.move(src, dst)
     fixture = {"sha256": others[0], "files": mode.hashes(root / "releases" / others[0])}
-    result = exercise(local, store, fixture, config, work / "independent-cache", digest, point)
+    result = exercise_fn(local, store, fixture, config, work / "independent-cache", digest, point)
     if evidence_tools.snapshot_files(evidence) != before or any(
             rb.output_snapshot(config, k) != v for k, v in live.items()):
         raise ValueError("Source or evidence changed")

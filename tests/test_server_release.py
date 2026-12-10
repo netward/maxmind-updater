@@ -44,6 +44,27 @@ class ServerReleaseTests(unittest.TestCase):
             "build": {"include_private": True, "preserve_builtin_geoip": False, "required_geoip_tags": []},
         }
 
+    def test_packed_address_validation_equivalence(self):
+        import ipaddress
+        import random
+        from geobase_release import _validate_cidr
+        rng = random.Random(217)
+        for size in (4, 16):
+            for address in (bytes(size), bytes([255]) * size,
+                            *(rng.randbytes(size) for _ in range(32))):
+                self.assertEqual(len(ipaddress.ip_address(address).packed), size)
+                for prefix in (0, 1, size * 8 - 1, size * 8):
+                    _validate_cidr(field(1, address) + v(16) + v(prefix))
+                with self.assertRaises(ReleaseError):
+                    _validate_cidr(field(1, address) + v(16) + v(size * 8 + 1))
+        for size in (0, 1, 3, 5, 15, 17):
+            with self.assertRaises(ReleaseError):
+                _validate_cidr(field(1, bytes(size)) + v(16) + v(0))
+        with self.assertRaises(ReleaseError):
+            _validate_cidr(field(1, bytes(4)))
+        with self.assertRaises(ReleaseError):
+            _validate_cidr(v(16) + v(0))
+
     def test_proto_parses_tags_and_prefixes(self):
         self.assertEqual(inspect_dat(self.dat), {"google": 1, "private": 1})
 
