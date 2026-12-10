@@ -130,7 +130,8 @@ def verify_module(locks, snap, config, sources, seal):
     return sealed_bytes(locks, seal)
 
 
-def exercise(config, store, fixture, source, source_config, expected, *, sources, builder=BUILDER):
+def exercise(config, store, fixture, source, source_config, expected, *, sources, builder=BUILDER,
+             before_pair=None):
     root = life.isolated_root(config, store)
     locks = SplitLocks(config, store)
     locks.initialize()
@@ -195,6 +196,8 @@ def exercise(config, store, fixture, source, source_config, expected, *, sources
             raise ValueError("Prepared GeoIP provenance changed")
         prepared.check_seal(locks, fresh, seal)
         verify_module(locks, snap, source_config, sources, module_seal)
+        if before_pair is not None:
+            before_pair(locks, fresh, seal, module_seal, mark, fallback)
         start = time.monotonic()
         geo_commit = locks.commit(fresh, lambda: prepared.publish_sealed(
             locks, fresh, seal, source_config, workspace))
