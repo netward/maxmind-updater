@@ -28,7 +28,23 @@ def marker(root):
     return path
 
 
-def require(root, *, legacy=False):
+MODULE_IMPORT = ".module-import"
+MODULE_PREP = ".module-intent.preparing"
+MODULE_INTENT = ".module-intent.json"
+MODULE_APPLY = ".module-apply"
+
+
+def module_pending(root):
+    return any(os.path.lexists(Path(root) / name) for name in
+               (MODULE_IMPORT, MODULE_PREP, MODULE_INTENT, MODULE_APPLY))
+
+
+def assert_module_clear(root):
+    if module_pending(root):
+        raise ValueError("Unresolved module publication; emergency recovery required")
+
+
+def require(root, *, legacy=False, module_recovery=False):
     """Check managed root including aliases; unmarked roots unchanged."""
     root = Path(root).resolve()
     if marker(root) is None:
@@ -43,6 +59,8 @@ def require(root, *, legacy=False):
     coordinator.require("publication")
     if coordinator.read_generation() != generation:
         raise ValueError("Publication authority generation expired")
+    if not module_recovery:
+        assert_module_clear(root)
 
 
 @contextmanager
