@@ -459,6 +459,9 @@ def run(config, dry_run=False, now_ns=None, *, protect_baseline=False,
     else:
         assert_no_deletion(root)
     assert_no_handoff(root)
+    if any(present(root.parent / "coordination" / name) for name in
+           (".prepared-import.json", ".prepared-import.preparing")):
+        raise ValueError("Unresolved prepared import; retention blocked")
     protected = {protected_baseline(root)} if protect_baseline else set()
     state_path = root / STATE_NAME
     old = read_state(state_path)

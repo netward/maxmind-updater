@@ -125,6 +125,8 @@ class SplitLocks:
     def state(self):
         self.require("publication")
         root = life.isolated_root(self.config, self.store)
+        from prepared_release import assert_clear
+        assert_clear(self)
         life.retention.assert_no_handoff(root)
         life.retention.assert_no_deletion(root)
         life.journal.reject_orphans(root)
@@ -159,7 +161,9 @@ class SplitLocks:
         start = time.monotonic()
         with self.lock("publication", timeout=timeout) as wait:
             generation = self.fence()
+            from prepared_release import recover
+            prepared = recover(self)
             result = life.fallback(self.config, self.store, fixture)
         return {"generation": generation, "lock_wait_seconds": wait,
                 "elapsed_seconds": round(time.monotonic() - start, 3),
-                "fallback": result}
+                "fallback": result, "prepared_recovery": prepared}
