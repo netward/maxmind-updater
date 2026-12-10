@@ -150,7 +150,11 @@ def prepared_candidate(base, root, config):
     lease = leased_evidence(root, config) if sync_settings(config)[0] else nullcontext(root / "evidence")
     with lease as evidence:
         bundle = execute_with_evidence(base, root, config, policy, evidence, allow)
-        yield bundle
+        from private_lease import private_lease
+        from private_retention import candidate_record
+        with private_lease(bundle.parent, "candidate", shared=True, create=False):
+            candidate_record(bundle.parent)
+            yield bundle
         from private_retention import maintain
         maintain(root, config, releases=False, current=bundle.parent)
 

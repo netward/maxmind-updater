@@ -269,9 +269,8 @@ def run(snapshot, database, config, policy, bgp_dir, root, builder, allow_unveri
     if shutil.disk_usage(root).free < 2 * 1024**3:
         raise ValueError("Require at least 2 GiB free for candidate staging")
     final = root / "candidate"
-    fd = os.open(root / ".candidate.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "r+") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    from private_lease import private_lease
+    with private_lease(root, "candidate"):
         if final.exists() or final.is_symlink():
             raise ValueError("Candidate bundle already exists; choose a fresh root")
         input_hashes = snapshot_hashes(snapshot)

@@ -92,9 +92,8 @@ def store(root):
 
 @contextmanager
 def lock(directory, shared=False):
-    fd = os.open(directory / ".snapshot.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "r+") as handle:
-        fcntl.flock(handle, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+    from private_lease import private_lease
+    with private_lease(directory, "rpki", shared=shared):
         yield
 
 
