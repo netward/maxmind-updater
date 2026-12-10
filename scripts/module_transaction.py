@@ -169,6 +169,8 @@ def recover(locks, *, checkpoint=lambda _: None):
         return {"action": "roll-forward" if side == "new" else "rollback", "sha256": digest}
     if rb.present(root / APPLY):
         raise ValueError("Module apply without intent")
+    if rb.present(root / IMPORT) and rb.present(root / PREP):
+        raise ValueError("Conflicting module preparation phases")
     # Before intent commit no flat endpoint has changed. Partial scratch is
     # disposable only after verifying the complete current publication.
     digest, _ = coherent(locks, root)
