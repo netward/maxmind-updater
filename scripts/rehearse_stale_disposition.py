@@ -25,7 +25,7 @@ def config_for(config, work):
     return r.life.independent_config(config, work)
 
 
-def exercise(config, work, expected, *, crash_point=None):
+def exercise(config, work, expected, *, cache_origin=None, crash_point=None):
     if crash_point is not None and crash_point not in POINTS:
         raise ValueError("Invalid disposition crash point")
     local = config_for(config, work)
@@ -51,7 +51,7 @@ def exercise(config, work, expected, *, crash_point=None):
                 if name == crash_point:
                     os.kill(os.getpid(), signal.SIGKILL)
             with child_locks.lock("prepare"):
-                d.disposition(child_locks, expected, config, checkpoint=checkpoint)
+                d.disposition(child_locks, expected, config, cache_origin=cache_origin, checkpoint=checkpoint)
             raise AssertionError("Expected disposition crash")
         proc = ctx.Process(target=child)
         proc.start()
@@ -75,8 +75,8 @@ def exercise(config, work, expected, *, crash_point=None):
                 raise ValueError("Unexpected disposition crash boundary")
     started = time.monotonic()
     with locks.lock("prepare"), r.dat_verification_scope():
-        result = d.disposition(locks, expected, config)
-        repeat = d.disposition(locks, expected, config)
+        result = d.disposition(locks, expected, config, cache_origin=cache_origin)
+        repeat = d.disposition(locks, expected, config, cache_origin=cache_origin)
         if (not repeat["already_disposed"] or repeat["archive_sha256"] != result["archive_sha256"]
                 or locks.capture() != state):
             raise ValueError("Disposition retry changed state")
@@ -131,7 +131,8 @@ def rehearsal(config, report_path, parent, *, crash_point=None):
     shutil.copytree(source, work, dirs_exist_ok=True, symlinks=True)
     if r.evidence_tools.snapshot_files(work) != before:
         raise ValueError("Disposition fixture copy differs")
-    result = exercise(config, work, d.digest(raw), crash_point=crash_point)
+    result = exercise(config, work, d.digest(raw), cache_origin=source / "independent-cache",
+                      crash_point=crash_point)
     if (result["generation"] != report["generation"]
             or result["geoip"] != report["geo_after_recovery"]
             or result["module"] != report["module_after_recovery"]
