@@ -52,6 +52,10 @@ evidence. Compare before/after hashes of public stores, prepared inputs,
 cache, GeoIP stage and module stage. Verify the exact archived original and
 repeat operation. The host report supplies the initial selected hash from
 the source workspace; PR64 JSON did not independently seal that intent hash.
+The independent cache fingerprint binds its absolute output path. For a clone,
+recompute the original fingerprint with the original canonical cache path but
+hash the clone's actual outputs and copied inputs. Do not rewrite cache metadata
+or treat the copied cache as a new independently authorized cache.
 No production writes, no network acquisition and no new DAT build.
 Use PrivateNetwork, read-only production and original evidence; config
 must still match the prepared fingerprint. Runtime is not emergency SLA:
