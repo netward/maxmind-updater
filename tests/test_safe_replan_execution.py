@@ -1,5 +1,10 @@
 """Exercise actual fenced commits and fail-closed replan interruptions."""
 import unittest
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 from unittest.mock import patch
 
 import test_safe_replan as fixtures
@@ -112,3 +117,33 @@ class SafeReplanExecutionTests(unittest.TestCase):
 
     def test_fence_before_finalize(self):
         self.interrupted("before-finalize", True, True, fence=True)
+
+    def test_host_rehearsal_clones_planning(self):
+        import test_stale_disposition as fixture
+        import rehearse_stale_disposition as disposition
+        import rehearse_safe_replan as planning
+        import rehearse_safe_replan_execution as rehearsal
+        helper = fixture.DispositionTests()
+        self.addCleanup(helper.doCleanups)
+        config, locks, sha, report, parent = helper.fresh()
+        disposed = disposition.rehearsal(config, report, parent)
+        prior = parent / "pr65.json"
+        prior.write_text(json.dumps(disposed))
+        planned = planning.rehearsal(config, prior, d.digest(prior.read_bytes()), parent)
+        path = parent / "pr66.json"
+        path.write_text(json.dumps(planned))
+        result = rehearsal.rehearsal(config, path, d.digest(path.read_bytes()), parent)
+        self.assertEqual(result["result"]["operations"], ["geoip", "module"])
+        self.assertEqual(result["result"]["generation"], 6)
+        self.assertTrue(result["source_unchanged"])
+        self.assertTrue(result["prior_unchanged"])
+        self.assertTrue(result["origin_unchanged"])
+        self.assertFalse(result["current_upstream_verified"])
+
+    def test_standalone_execution_cli(self):
+        script = Path(__file__).resolve().parents[1] / "scripts/rehearse_safe_replan_execution.py"
+        with tempfile.TemporaryDirectory() as cwd:
+            proc = subprocess.run([sys.executable, "-E", "-s", "-B", str(script), "--help"],
+                                  cwd=cwd, capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("--report-sha256", proc.stdout)
