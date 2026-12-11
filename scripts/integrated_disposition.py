@@ -98,7 +98,8 @@ def verify_record(locks, state, record, source_config, *, cache_origin=None):
     old_pin = token["pin"]
     old_geo, old_mod = old_pin["sha256"], token["module"]["module.txt"]
     new_geo, new_mod = geo["digest"], mod["sha256"]
-    if (old_geo == new_geo or old_mod == new_mod or token["geoip"]["geoip.dat"] != old_geo
+    same_module = old_mod == new_mod
+    if (old_geo == new_geo or token["geoip"]["geoip.dat"] != old_geo
             or geo["files"]["geoip.dat"] != new_geo):
         raise ValueError("Invalid distinct cycle endpoints")
     life.handoff.verify_pin(locks.config, root, locks.store, old_pin)
@@ -123,11 +124,11 @@ def verify_record(locks, state, record, source_config, *, cache_origin=None):
     delta = state["generation"] - token["generation"]
     # Only the three known coherent post-emergency endpoint pairs. Refuse
     # resumable epochs and ambiguous one-fence old/old states.
-    if current_geo == old_geo and current_mod == old_mod and delta >= 2:
+    if current_geo == old_geo and current_mod == old_mod and delta >= (1 if same_module else 2):
         if state["pin"] != old_pin or state["geoip"] != token["geoip"] or state["module"] != token["module"]:
             raise ValueError("Old endpoint changed")
         r.prepared.check_seal(locks, token, geo)
-        endpoint = "old-old"
+        endpoint = "old-same" if same_module else "old-old"
     elif current_geo == new_geo and current_mod in (old_mod, new_mod) and delta >= (2 if current_mod == old_mod else 3):
         if state["pin"] != new_pin or (current_mod == old_mod and state["module"] != token["module"]):
             raise ValueError("New endpoint changed")
@@ -138,9 +139,11 @@ def verify_record(locks, state, record, source_config, *, cache_origin=None):
                 or life.retention.read_json(stage / "seal.json") != geo
                 or any(rb.present(stage / n) for n in ("hot", "cold"))):
             raise ValueError("Committed GeoIP seal mismatch")
-        endpoint = "new-old" if current_mod == old_mod else "new-new"
+        endpoint = "new-same" if same_module else ("new-old" if current_mod == old_mod else "new-new")
     else:
         raise ValueError("Cycle not provably stale at a supported endpoint")
+    if same_module and state["module"] != token["module"]:
+        raise ValueError("Same-digest module metadata changed")
     if r.module.coherent(locks, root)[0] != current_mod:
         raise ValueError("Module endpoint not coherent")
     snap = root.parent / "prepared-inputs"
