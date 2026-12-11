@@ -8,10 +8,11 @@ import json
 import os
 from pathlib import Path
 
-from build_cache import fingerprint, geoip_inputs
-
-import integrated_writer as writer
+# Initialize the existing rehearsal bootstrap (including server/ on sys.path)
+# before importing server modules, also when invoked as a standalone CLI.
 import rehearse_integrated_preparation as r
+import integrated_writer as writer
+from build_cache import fingerprint, geoip_inputs
 from publication_authority import marker
 
 rb, life = r.rb, r.life
