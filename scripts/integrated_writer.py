@@ -13,8 +13,15 @@ INTENT = ".integrated-cycle.json"
 STAGE = ".integrated-cycle.preparing"
 
 
+def reject_replan(locks):
+    for name in (".safe-replan.json", ".safe-replan.preparing"):
+        if r.rb.present(locks.directory / name):
+            raise ValueError("Unresolved safe replan execution")
+
+
 def begin(locks, token, geo_seal, module_seal, mark):
     locks.require("prepare")
+    reject_replan(locks)
     path, stage = (locks.directory / name for name in (INTENT, STAGE))
     if r.rb.present(path) or r.rb.present(stage):
         raise ValueError("Integrated cycle already exists")
@@ -37,6 +44,7 @@ def begin(locks, token, geo_seal, module_seal, mark):
 
 def load(locks):
     locks.require("prepare")
+    reject_replan(locks)
     path, stage = (locks.directory / name for name in (INTENT, STAGE))
     if r.rb.present(stage):
         raise ValueError("Unresolved integrated cycle scratch")
