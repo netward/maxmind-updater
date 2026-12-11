@@ -1,6 +1,8 @@
 """Real integrated SIGKILL fixtures; disposition never writes public stores."""
 import json
 from pathlib import Path
+import shutil
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -132,3 +134,21 @@ class DispositionTests(unittest.TestCase):
             d.disposition(locks, sha, config, checkpoint=stop)
         d.archive_path(locks, sha).write_bytes(b"{}")
         self.rejected(config, locks, sha)
+
+    def test_cloned_cache_requires_exact_original_identity(self):
+        config, locks, sha, report, parent = self.fresh()
+        source = locks.directory.parent
+        clone = Path(tempfile.mkdtemp(prefix="mmu-stale-disposition-", dir=parent))
+        shutil.copytree(source, clone, dirs_exist_ok=True)
+        snap, cache = clone / "prepared-inputs", clone / "independent-cache"
+        origin = source / "independent-cache"
+        with self.assertRaises(ValueError):
+            d.verify_snapshot_cache(snap, config, cache)
+        with self.assertRaises(ValueError):
+            d.verify_snapshot_cache(snap, config, cache,
+                                    origin=parent / "mmu-concurrent-build-wrong" / "independent-cache")
+        expected = json.loads(report.read_bytes())["new"]
+        self.assertEqual(d.verify_snapshot_cache(snap, config, cache, origin=origin), expected)
+        (cache / "geobase/geoip.dat").write_bytes(b"tampered")
+        with self.assertRaises(ValueError):
+            d.verify_snapshot_cache(snap, config, cache, origin=origin)
