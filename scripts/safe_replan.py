@@ -11,7 +11,8 @@ import rehearse_integrated_preparation as r
 from split_publication_locks import StalePreparation
 
 rb, life = r.rb, r.life
-ACTIONS = {"old-old": ["geoip", "module"], "new-old": ["module"], "new-new": []}
+ACTIONS = {"old-old": ["geoip", "module"], "new-old": ["module"], "new-new": [],
+           "old-same": ["geoip"], "new-same": []}
 
 
 class FreshPreparationRequired(ValueError):

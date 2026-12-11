@@ -148,7 +148,7 @@ def fallback(config, store, fixture):
 
 
 @dat_verification_scope()
-def audit(config, store, source, source_config, *, builder=BUILDER):
+def audit(config, store, source, source_config, *, builder=BUILDER, cache_origin=None):
     root = isolated_root(config, store)
     journal.reject_orphans(root)
     if rb.present(root / journal.PENDING):
@@ -158,8 +158,17 @@ def audit(config, store, source, source_config, *, builder=BUILDER):
     pin = baseline.inspect(config, store)
     if retention.protected_baseline(root) != pin["sha256"]:
         raise ValueError("Audit pin verification failed")
-    digest = verify_cache(source, source_config, root.parent / "independent-cache",
-                          builder=builder)
+    if cache_origin is None:
+        digest = verify_cache(source, source_config, root.parent / "independent-cache",
+                              builder=builder)
+    else:
+        # Only the existing isolated clone identity contract; never rewrite
+        # cache metadata or grant authority to a relocated cache.
+        from integrated_disposition import verify_snapshot_cache
+        if Path(builder) != Path(source) / "converter":
+            raise ValueError("Expected copied converter for clone audit")
+        digest = verify_snapshot_cache(Path(source), source_config,
+                                      root.parent / "independent-cache", origin=cache_origin)
     if digest != pin["sha256"]:
         raise ValueError("Audit cache does not match pin")
     return {"pin": digest, "active": rb.output_snapshot(config, "geoip")["geoip.dat"],

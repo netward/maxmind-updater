@@ -27,10 +27,6 @@ def begin(locks, token, geo_seal, module_seal, mark):
         raise ValueError("Integrated cycle already exists")
     if geo_seal["previous_pin"] != token["pin"]:
         raise ValueError("Integrated cycle base mismatch")
-    # Changed module only for this recovery contract: a no-op needs its
-    # own completion proof, since an emergency also advances generation.
-    if module_seal["sha256"] == token["module"]["module.txt"]:
-        raise ValueError("Recovery rehearsal requires a distinct module")
     record = {"schema_version": 1, "token": token, "geo_seal": geo_seal,
               "module_seal": module_seal, "geoip_fingerprint": mark}
     with locks.lock("publication"):
@@ -61,7 +57,6 @@ def load(locks):
             token["geoip"]["geoip.dat"] != token["pin"]["sha256"] or
             geo["files"]["geoip.dat"] != geo["digest"] or
             geo["digest"] == token["pin"]["sha256"] or
-            mod["sha256"] == token["module"]["module.txt"] or
             not all(isinstance(v, str) and r.rb.DIGEST.fullmatch(v) for v in
                     (geo["digest"], mod["sha256"], record["geoip_fingerprint"]))):
         raise ValueError("Invalid integrated cycle endpoints")
@@ -80,6 +75,10 @@ def phase(locks, state, record):
         raise StalePreparation("Integrated cycle GeoIP endpoint changed")
     if state["generation"] == token["generation"] + 1 and state["module"] == token["module"]:
         return "after-geo"
+    # A same-digest module never consumes another epoch. An emergency
+    # increment must not be mistaken for completion of a no-op commit.
+    if mod["sha256"] == token["module"]["module.txt"]:
+        raise StalePreparation("Same-digest cycle generation or module changed")
     if (state["generation"] == token["generation"] + 2 and
             state["module"]["module.txt"] == mod["sha256"] and
             r.module.coherent(locks, root)[0] == mod["sha256"]):
@@ -87,7 +86,7 @@ def phase(locks, state, record):
     raise StalePreparation("Integrated cycle generation or module changed")
 
 
-def resume(locks, source, source_config, sources, builder, *, checkpoint=lambda _: None):
+def resume(locks, source, source_config, sources, builder, *, cache_origin=None, checkpoint=lambda _: None):
     locks.require("prepare")
     record = load(locks)
     root = r.life.isolated_root(locks.config, locks.store)
@@ -98,9 +97,11 @@ def resume(locks, source, source_config, sources, builder, *, checkpoint=lambda 
     state = locks.capture()
     initial = phase(locks, state, record)
     mark = record["geoip_fingerprint"]
+    same_module = mod["sha256"] == record["token"]["module"]["module.txt"]
+    from integrated_disposition import verify_snapshot_cache
     if (r.prepared.mark(source, source_config, builder) != mark or
             r.prepared.mark(snap, source_config, converter) != mark or
-            r.life.verify_cache(snap, source_config, workspace, builder=converter) != geo["digest"]):
+            verify_snapshot_cache(snap, source_config, workspace, origin=cache_origin) != geo["digest"]):
         raise ValueError("Integrated cycle GeoIP provenance changed")
     r.verify_module(locks, snap, source_config, sources, mod)
     # No generation or rebuilding on recovery; only sealed import if the
@@ -115,15 +116,21 @@ def resume(locks, source, source_config, sources, builder, *, checkpoint=lambda 
         state = locks.capture()
         if state["generation"] != committed["generation"] or phase(locks, state, record) != "after-geo":
             raise StalePreparation("Integrated cycle changed after GeoIP")
-    if initial != "after-module":
+    if not same_module and initial != "after-module":
         r.verify_module(locks, snap, source_config, sources, mod)
         locks.commit(state, lambda: r.module.publish(locks, r.sealed_bytes(locks, mod),
             checkpoint=lambda name: checkpoint("module:" + name)))
         checkpoint("after-module")
+    if same_module:
+        # Prove full unchanged module snapshot, not digest alone. No call
+        # to commit() or publish() is made on this branch.
+        r.verify_module(locks, snap, source_config, sources, mod)
+        checkpoint("module-noop-verified")
     final = locks.capture()
-    if phase(locks, final, record) != "after-module":
+    if phase(locks, final, record) != ("after-geo" if same_module else "after-module"):
         raise ValueError("Integrated cycle final endpoint mismatch")
-    audit = r.life.audit(locks.config, locks.store, snap, source_config, builder=converter)
+    audit = r.life.audit(locks.config, locks.store, snap, source_config, builder=converter,
+                         cache_origin=cache_origin)
     if (audit["active"] != geo["digest"] or audit["pin"] != geo["digest"] or
             audit["module"] != mod["sha256"]):
         raise ValueError("Integrated cycle audit mismatch")
@@ -134,4 +141,4 @@ def resume(locks, source, source_config, sources, builder, *, checkpoint=lambda 
         r.rb.fsync_dir(locks.directory)
     return {"resumed_from": initial, "generation": final["generation"],
             "audit": audit, "intent_clear": True, "rebuild_invoked": False,
-            "module_render_invoked": False}
+            "module_render_invoked": False, "module_noop": same_module}
