@@ -6,6 +6,9 @@ generation change, replan, or deletion of prepared payloads.
 import hashlib
 import json
 import os
+from pathlib import Path
+
+from build_cache import fingerprint, geoip_inputs
 
 import integrated_writer as writer
 import rehearse_integrated_preparation as r
@@ -40,7 +43,38 @@ def archive_path(locks, expected):
     return locks.directory / ("disposed-" + expected + ".json")
 
 
-def verify_record(locks, state, record, source_config):
+def verify_snapshot_cache(snap, source_config, workspace, *, origin=None):
+    """Check copied payloads at their actual location and fingerprint at origin.
+
+    Independent cache fingerprints intentionally bind the output path. A
+    rehearsal clone does not become an independently authorized build cache.
+    Only the original cache path is substituted when recomputing its identity.
+    """
+    if origin is None or origin == workspace:
+        return life.verify_cache(snap, source_config, workspace, builder=snap / "converter")
+    if (not isinstance(origin, Path) or not origin.is_absolute()
+            or origin.name != "independent-cache" or origin.resolve() != origin
+            or origin.parent.parent != workspace.parent.parent
+            or not origin.parent.name.startswith("mmu-concurrent-build-")
+            or not workspace.parent.name.startswith("mmu-stale-disposition-")):
+        raise ValueError("Invalid original cache path for isolated clone")
+    original_config = life.independent_config(source_config, origin)
+    local = life.independent_config(source_config, workspace)
+    inputs = geoip_inputs(snap, original_config)
+    inputs["builder"] = snap / "converter"
+    metadata = workspace / life.CACHE
+    life.journal.file_hash(metadata)
+    cached = life.retention.read_json(metadata)
+    actual = rb.output_snapshot(local, "geoip")
+    if (set(cached) != {"schema_version", "fingerprint", "outputs"}
+            or type(cached["schema_version"]) is not int or cached["schema_version"] != 1
+            or cached["fingerprint"] != fingerprint(original_config, "geoip", inputs)
+            or cached["outputs"] != actual):
+        raise ValueError("Cloned cache differs from original fingerprint or outputs")
+    return actual["geoip.dat"]
+
+
+def verify_record(locks, state, record, source_config, *, cache_origin=None):
     root = life.isolated_root(locks.config, locks.store)
     if marker(root) is None:
         raise ValueError("Disposition requires enrolled isolated root")
@@ -111,14 +145,14 @@ def verify_record(locks, state, record, source_config):
     snap = root.parent / "prepared-inputs"
     converter = snap / "converter"
     if (r.prepared.mark(snap, source_config, converter) != record["geoip_fingerprint"]
-            or life.verify_cache(snap, source_config, root.parent / "independent-cache",
-                                 builder=converter) != new_geo):
+            or verify_snapshot_cache(snap, source_config, root.parent / "independent-cache",
+                                     origin=cache_origin) != new_geo):
         raise ValueError("Prepared GeoIP provenance changed")
     r.verify_module(locks, snap, source_config, snap / "module-sources", mod)
     return endpoint
 
 
-def disposition(locks, expected, source_config, *, checkpoint=lambda _: None):
+def disposition(locks, expected, source_config, *, cache_origin=None, checkpoint=lambda _: None):
     """Caller holds preparation lock. Archive exact bytes before unlink.
 
     Retry is bounded to the same captured publication state. A subsequent
@@ -146,7 +180,7 @@ def disposition(locks, expected, source_config, *, checkpoint=lambda _: None):
         if digest(raw) != expected:
             raise ValueError("Archived intent hash mismatch")
         record = decode(raw)
-        endpoint = verify_record(locks, state, record, source_config)
+        endpoint = verify_record(locks, state, record, source_config, cache_origin=cache_origin)
         envelope = {"schema_version": 1, "intent_sha256": expected,
                     "intent_hex": raw.hex(), "state": state, "endpoint": endpoint,
                     "reason": "stale-generation-and-endpoints"}
