@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -152,3 +154,16 @@ class DispositionTests(unittest.TestCase):
         (cache / "geobase/geoip.dat").write_bytes(b"tampered")
         with self.assertRaises(ValueError):
             d.verify_snapshot_cache(snap, config, cache, origin=origin)
+
+
+    def test_standalone_cli_bootstrap(self):
+        # A fresh interpreter from outside the checkout must not inherit
+        # sys.path mutations made by unittest discovery or PYTHONPATH.
+        script = Path(__file__).resolve().parents[1] / "scripts/rehearse_stale_disposition.py"
+        with tempfile.TemporaryDirectory() as cwd:
+            proc = subprocess.run(
+                [sys.executable, "-E", "-s", "-B", str(script), "--help"],
+                cwd=cwd, capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("--report", proc.stdout)
+        self.assertIn("--crash-point", proc.stdout)
