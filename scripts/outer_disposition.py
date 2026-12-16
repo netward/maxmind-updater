@@ -20,18 +20,35 @@ def archive_path(locks, expected):
     return locks.directory / ("disposed-outer-" + expected + ".json")
 
 
-def classify(locks, proposal, outer, current, record, config, origin):
-    """Only one unreceipted operation plus a second fence, no inference of authority."""
+def classify(locks, proposal, outer, current, record, config, origin, *, fence_gap=2):
+    """Classify an explicitly selected one- or two-fence gap, never authority."""
+    if type(fence_gap) is not int or fence_gap not in (1, 2):
+        raise ValueError("Unsupported outer fence gap")
     initial, operations = proposal["token"], proposal["operations"]
     completed, receipt = outer["completed"], outer["state"]
     if (not isinstance(completed, list) or completed != operations[:len(completed)]
-            or len(completed) >= len(operations)
+            or len(completed) > len(operations)
+            or (fence_gap == 2 and len(completed) == len(operations))
             or set(receipt) != {"generation", "pin", "geoip", "module"}
             or type(receipt["generation"]) is not int
             or receipt["generation"] != initial["generation"] + len(completed)):
         raise ValueError("Unsupported outer receipt prefix")
-    if current["generation"] != receipt["generation"] + 2:
-        raise StalePreparation("Expected exact two-fence nested gap")
+    if current["generation"] != receipt["generation"] + fence_gap:
+        raise StalePreparation("Expected exact two-fence nested gap" if fence_gap == 2
+                               else "Expected exact one-fence boundary gap")
+    # At a clean boundary a later fence may invalidate even a complete
+    # receipt. Verify the entire earlier token, not just endpoint digests.
+    if fence_gap == 1 and current == {**receipt, "generation": current["generation"]}:
+        execution.check_receipt(locks, proposal, completed, receipt, record, config, origin)
+        endpoint = proposal["endpoint"]
+        if "geoip" in completed:
+            endpoint = "new-same" if endpoint == "old-same" else "new-old"
+        if "module" in completed:
+            endpoint = "new-new"
+        operation = operations[len(completed)] if len(completed) < len(operations) else None
+        return endpoint, operation, False
+    if len(completed) == len(operations):
+        raise ValueError("Completed receipt endpoint changed")
     # Earlier completed operations must still match full snapshots. No
     # historical staged-seal check against a consumed GeoIP stage.
     if "geoip" not in completed:
@@ -97,7 +114,7 @@ def selected_records(path, archive, stage):
 
 def dispose(locks, receipt_sha, state_sha, proposal_sha, intent_sha, archive_sha,
             source, config, sources, *, builder=r.BUILDER, cache_origin=None,
-            checkpoint=lambda _: None):
+            checkpoint=lambda _: None, fence_gap=2):
     """Archive or retry exactly one selected stale receipt at the same state.
 
     A complete matching archival scratch may be committed only while the
@@ -105,6 +122,8 @@ def dispose(locks, receipt_sha, state_sha, proposal_sha, intent_sha, archive_sha
     replaced. An archive-only retry is a fully verified read-only audit.
     """
     locks.require("prepare")
+    if type(fence_gap) is not int or fence_gap not in (1, 2):
+        raise ValueError("Unsupported outer fence gap")
     path = locks.directory / execution.INTENT
     archive = archive_path(locks, receipt_sha)
     stage = archive.with_suffix(".preparing")
@@ -133,7 +152,7 @@ def dispose(locks, receipt_sha, state_sha, proposal_sha, intent_sha, archive_sha
         record = execution.selected_context(locks, proposal, intent_sha, archive_sha,
                                             source, sources, builder, cache_origin)
         endpoint, operation, advanced = classify(locks, proposal, outer, current, record,
-                                                   config, cache_origin)
+                                                   config, cache_origin, fence_gap=fence_gap)
         execution.verify_provenance(locks, proposal, record, source, config,
                                     sources, builder, cache_origin)
         payload = r._json_bytes({"schema_version": 1, "kind": "isolated-stale-outer-disposition",
@@ -142,7 +161,8 @@ def dispose(locks, receipt_sha, state_sha, proposal_sha, intent_sha, archive_sha
                                  "state_sha256": state_sha, "state": current,
                                  "endpoint": endpoint, "next_operation": operation,
                                  "endpoint_advanced": advanced,
-                                 "reason": "exact-two-fence-gap-and-coherent-endpoint",
+                                 "reason": ("exact-two-fence-gap-and-coherent-endpoint" if fence_gap == 2
+                                            else "exact-one-fence-gap-and-coherent-endpoint"),
                                  "publication_authorized": False, "promotion_authorized": False})
         if len(payload) > d.MAX_RECORD:
             raise ValueError("Outer disposition exceeds limit")
