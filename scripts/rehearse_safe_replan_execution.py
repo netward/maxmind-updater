@@ -19,7 +19,7 @@ from split_publication_locks import SplitLocks
 rb, life = r.rb, r.life
 
 
-def rehearsal(config, report_path, expected_report_sha, parent):
+def rehearsal(config, report_path, expected_report_sha, parent, *, runner=None):
     report_path = Path(report_path)
     life.journal.file_hash(report_path)
     raw = report_path.read_bytes()
@@ -76,7 +76,11 @@ def rehearsal(config, report_path, expected_report_sha, parent):
         if proposal != {**accepted, "workspace": str(work)}:
             raise ValueError("Fresh execution proposal differs from accepted planning")
         sha = d.digest(r._json_bytes(proposal))
-        result = execution.execute(locks, proposal, sha, *args, **kwargs)
+        if runner is None:
+            result = execution.execute(locks, proposal, sha, *args, **kwargs)
+    if runner is not None:
+        # No inherited preparation lease across fork; runner owns fresh locks.
+        result = runner(locks, proposal, sha, *args, **kwargs)
     after = r.evidence_tools.snapshot_files(work)
     if any(r.evidence_tools.snapshot_files(path) != expected for path, expected in (
             (source, before), (prior, prior_before), (origin, origin_before))):
