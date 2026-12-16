@@ -2,7 +2,8 @@
 
 No publication, no generation advance, no fresh authority. The caller must
 independently select receipt, proposal, original disposition and current
-state hashes. Pending lower journals, scratch and unsupported gaps fail closed.
+state hashes. Exact same-state archival retries are supported; conflicting
+records, unrelated scratch, pending lower journals and unsupported gaps fail closed.
 """
 import os
 from pathlib import Path
@@ -71,13 +72,37 @@ def classify(locks, proposal, outer, current, record, config, origin):
     return endpoint, operation, advanced
 
 
+def assert_archival_idle(locks, stage):
+    """Allow only this selected archive's scratch, never execution scratch."""
+    from integrated_writer import INTENT as CYCLE, STAGE as CYCLE_STAGE
+    locks.require("prepare", "publication")
+    for name in (execution.STAGE, CYCLE, CYCLE_STAGE, ".generation-stage"):
+        if rb.present(locks.directory / name):
+            raise ValueError("Unresolved cycle or generation state: " + name)
+    if any(p != stage for p in locks.directory.glob("disposed-*.preparing")):
+        raise ValueError("Unresolved unrelated disposition scratch")
+
+
+def selected_records(path, archive, stage):
+    """Read exact private files; only an active intent or durable archive is authority."""
+    active = d.read_private(path) if rb.present(path) else None
+    archived = d.read_private(archive) if rb.present(archive) else None
+    scratch = d.read_private(stage) if rb.present(stage) else None
+    if active is None and (archived is None or scratch is not None):
+        raise ValueError("Expected active receipt or committed archive without scratch")
+    if archived is not None and scratch is not None:
+        raise ValueError("Conflicting committed archive and scratch")
+    return active, archived, scratch
+
+
 def dispose(locks, receipt_sha, state_sha, proposal_sha, intent_sha, archive_sha,
             source, config, sources, *, builder=r.BUILDER, cache_origin=None,
             checkpoint=lambda _: None):
-    """Archive exact stale bytes before unlink; never create a new proposal.
+    """Archive or retry exactly one selected stale receipt at the same state.
 
-    Caller holds prepare and selects all digests. Both active receipt and
-    a coherent current state are required. No scratch adoption or cleanup.
+    A complete matching archival scratch may be committed only while the
+    original active receipt still exists. A committed archive is never
+    replaced. An archive-only retry is a fully verified read-only audit.
     """
     locks.require("prepare")
     path = locks.directory / execution.INTENT
@@ -88,8 +113,10 @@ def dispose(locks, receipt_sha, state_sha, proposal_sha, intent_sha, archive_sha
     source, sources, builder = map(Path, (source, sources, builder))
     with r.dat_verification_scope():
         with locks.lock("publication"):
-            execution.assert_resume_idle(locks)
-            raw = d.read_private(path)
+            assert_archival_idle(locks, stage)
+            selected = selected_records(path, archive, stage)
+            active, archived, scratch = selected
+            raw = active if active is not None else bytes.fromhex(d.decode(archived)["receipt_hex"])
             if d.digest(raw) != receipt_sha:
                 raise ValueError("Selected outer receipt SHA256 mismatch")
             outer = d.decode(raw)
@@ -119,28 +146,38 @@ def dispose(locks, receipt_sha, state_sha, proposal_sha, intent_sha, archive_sha
                                  "publication_authorized": False, "promotion_authorized": False})
         if len(payload) > d.MAX_RECORD:
             raise ValueError("Outer disposition exceeds limit")
+        if archived is not None and archived != payload:
+            raise ValueError("Conflicting outer disposition archive")
+        if scratch is not None and scratch != payload:
+            raise ValueError("Conflicting outer disposition scratch")
         checkpoint("validated")
         with locks.lock("publication"):
-            execution.assert_resume_idle(locks)
+            assert_archival_idle(locks, stage)
             if locks.state() != current:
                 raise StalePreparation("Publication changed during outer disposition")
-            execution.check_intent(locks, raw)
+            if selected_records(path, archive, stage) != selected:
+                raise ValueError("Selected outer disposition records changed")
             execution.check_archive(locks, proposal)
-            if rb.present(archive):
-                if d.read_private(archive) != payload:
-                    raise ValueError("Conflicting outer disposition archive")
-            else:
-                r.module.write(stage, payload, 0o600)
-                checkpoint("archive-preparing")
+            if archived is None:
+                if active is None:
+                    raise ValueError("Active receipt missing before archival")
+                if scratch is None:
+                    r.module.write(stage, payload, 0o600)
+                    checkpoint("archive-preparing")
+                # The exact staged bytes were rechecked under publication
+                # lock. Never discard unknown or partially written bytes.
+                if d.read_private(stage) != payload or rb.present(archive):
+                    raise ValueError("Outer disposition scratch verification failed")
                 os.rename(stage, archive)
                 rb.fsync_dir(locks.directory)
                 checkpoint("archive-committed")
             if d.read_private(archive) != payload or rb.present(stage):
                 raise ValueError("Outer disposition archive verification failed")
-            execution.check_intent(locks, raw)
-            path.unlink()
-            rb.fsync_dir(locks.directory)
-            checkpoint("intent-removed")
+            if active is not None:
+                execution.check_intent(locks, raw)
+                path.unlink()
+                rb.fsync_dir(locks.directory)
+                checkpoint("intent-removed")
             if locks.state() != current or rb.present(path):
                 raise ValueError("Outer disposition postcondition failed")
         return {"receipt_sha256": receipt_sha, "state_sha256": state_sha,

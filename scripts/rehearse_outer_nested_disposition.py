@@ -29,7 +29,7 @@ CASES = {
 }
 
 
-def exercise(locks, proposal, sha, *args, case, **kwargs):
+def exercise(locks, proposal, sha, *args, case, dispose_runner=None, **kwargs):
     point, action, geo_new, mod_new = CASES[case]
     domain = "module" if point.startswith("module:") else "geo"
     prefix = ["geoip"] if domain == "module" else []
@@ -118,7 +118,15 @@ def exercise(locks, proposal, sha, *args, case, **kwargs):
         if locks.capture() != state or r.evidence_tools.snapshot_files(root.parent) != before:
             raise ValueError("Rejected resume modified workspace")
         state_sha = d.digest(r._json_bytes(state))
-        result = disposition.dispose(locks, receipt_sha, state_sha, sha, *args, **kwargs)
+    # Release the preparation lease before a fresh process is forked for
+    # archival crash rehearsal. The disposition API rechecks all selection.
+    retry = None
+    if dispose_runner is None:
+        with locks.lock("prepare"):
+            result = disposition.dispose(locks, receipt_sha, state_sha, sha, *args, **kwargs)
+    else:
+        result, retry = dispose_runner(locks, receipt_sha, state_sha, sha, *args, **kwargs)
+    with locks.lock("prepare"), r.dat_verification_scope():
         archive = Path(result["archive"])
         envelope = d.decode(d.read_private(archive))
         after = r.evidence_tools.snapshot_files(root.parent)
@@ -150,7 +158,8 @@ def exercise(locks, proposal, sha, *args, case, **kwargs):
             "publication_unchanged": True, "rebuild_invoked": False,
             "module_render_invoked": False, "promotion_authorized": False,
             "production_integration": False,
-            "elapsed_seconds": round(time.monotonic() - started, 3)}
+            "elapsed_seconds": round(time.monotonic() - started, 3),
+            **({"archival_retry": retry} if retry is not None else {})}
 
 
 def run(config, report_path, expected_report_sha, parent, case):
