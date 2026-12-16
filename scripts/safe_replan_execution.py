@@ -116,6 +116,30 @@ def check_receipt(locks, proposal, completed, state, record, config, origin):
         raise ValueError("Receipt endpoint classification mismatch")
 
 
+def selected_context(locks, proposal, intent_sha, archive_sha, source, sources, builder, cache_origin):
+    """Reconstruct admitted proposal from independent archive and input selection."""
+    root = life.isolated_root(locks.config, locks.store)
+    _, _, envelope, record = planner.selected_archive(locks, intent_sha, archive_sha)
+    operations = planner.ACTIONS[envelope["endpoint"]]
+    expected = {"schema_version": 1, "kind": "isolated-safe-replan-proposal",
+                "workspace": str(root.parent), "intent_sha256": intent_sha,
+                "archive_sha256": archive_sha, "token": envelope["state"],
+                "endpoint": envelope["endpoint"],
+                "target": {"geoip": record["geo_seal"]["digest"], "module": record["module_seal"]["sha256"]},
+                "inputs": {"source": str(source), "module_sources": str(sources),
+                           "builder": str(builder), "cache_origin": str(cache_origin) if cache_origin is not None else None,
+                           "geoip_fingerprint": record["geoip_fingerprint"],
+                           "module_fingerprint": record["module_seal"]["fingerprint"],
+                           "module_source_hashes": record["module_seal"]["sources"]},
+                "operations": operations,
+                "expected_generation": envelope["state"]["generation"] + len(operations),
+                "publication_authorized": False, "promotion_authorized": False}
+    if (not operations or r._json_bytes(expected) != r._json_bytes(proposal)
+            or any(not p.is_absolute() or p.resolve() != p for p in (source, sources, builder))):
+        raise ValueError("Outer receipt selection differs from original proposal")
+    return record
+
+
 def resume(locks, proposal_sha, intent_sha, archive_sha, source, config, sources,
            *, builder=r.BUILDER, cache_origin=None, checkpoint=lambda _: None):
     """Explicitly select the original admitted proposal; never infer a receipt."""
@@ -136,25 +160,8 @@ def resume(locks, proposal_sha, intent_sha, archive_sha, source, config, sources
             if locks.read_generation() != state["generation"] or locks.state() != state:
                 raise StalePreparation("Outer receipt no longer matches publication")
             check_intent(locks, raw)
-        root = life.isolated_root(locks.config, locks.store)
-        _, _, envelope, record = planner.selected_archive(locks, intent_sha, archive_sha)
-        operations = planner.ACTIONS[envelope["endpoint"]]
-        expected = {"schema_version": 1, "kind": "isolated-safe-replan-proposal",
-                    "workspace": str(root.parent), "intent_sha256": intent_sha,
-                    "archive_sha256": archive_sha, "token": envelope["state"],
-                    "endpoint": envelope["endpoint"],
-                    "target": {"geoip": record["geo_seal"]["digest"], "module": record["module_seal"]["sha256"]},
-                    "inputs": {"source": str(source), "module_sources": str(sources),
-                               "builder": str(builder), "cache_origin": str(cache_origin) if cache_origin is not None else None,
-                               "geoip_fingerprint": record["geoip_fingerprint"],
-                               "module_fingerprint": record["module_seal"]["fingerprint"],
-                               "module_source_hashes": record["module_seal"]["sources"]},
-                    "operations": operations,
-                    "expected_generation": envelope["state"]["generation"] + len(operations),
-                    "publication_authorized": False, "promotion_authorized": False}
-        if (not operations or r._json_bytes(expected) != r._json_bytes(proposal)
-                or any(not p.is_absolute() or p.resolve() != p for p in (source, sources, builder))):
-            raise ValueError("Outer receipt selection differs from original proposal")
+        record = selected_context(locks, proposal, intent_sha, archive_sha,
+                                  source, sources, builder, cache_origin)
         check_receipt(locks, proposal, completed, state, record, config, cache_origin)
         verify_provenance(locks, proposal, record, source, config, sources, builder, cache_origin)
         with locks.lock("publication"):
