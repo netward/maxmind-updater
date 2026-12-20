@@ -11,9 +11,19 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 SOURCE="$REPO_ROOT/server"
 DEST="/opt/maxmind-updater"
+publication_runtime=(
+  active_baseline_handoff.py integrated_disposition.py integrated_writer.py
+  isolated_publication_lifecycle.py module_transaction.py prepared_release.py
+  rehearse_baseline_store.py rehearse_concurrent_build.py rehearse_integrated_preparation.py
+  rehearse_pin_rotation.py rehearse_public_crash.py rehearse_public_rollback.py
+  rehearse_publication_mode.py rehearse_rotation_crash.py split_publication_locks.py
+)
+for file in "${publication_runtime[@]}"; do
+  [[ -f "$REPO_ROOT/scripts/$file" ]] || { echo "Missing writer dependency $file" >&2; exit 1; }
+done
 
 for file in downloader.py verify.py extract.py generate_asn_groups.py \
-            build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py generate_module.py publication_authority.py release_leases.py release_retention.py build_cache.py disk_guard.py config.yaml bin/update-all.sh bin/sync-providers.sh bin/private-cycle.sh .env.example geodb-stage.env.example; do
+            build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py generate_module.py publication_authority.py release_leases.py publication_writer.py publication_migration.py publication_export.py release_retention.py build_cache.py disk_guard.py config.yaml bin/update-all.sh bin/sync-providers.sh bin/private-cycle.sh .env.example geodb-stage.env.example; do
   if [[ ! -f "$SOURCE/$file" ]]; then
     echo "Missing source file: $SOURCE/$file" >&2
     exit 1
@@ -74,8 +84,12 @@ fi
 
 echo '[3/5] Installing application files'
 for file in downloader.py verify.py extract.py generate_asn_groups.py \
-            build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py generate_module.py publication_authority.py release_leases.py release_retention.py build_cache.py disk_guard.py; do
+            build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py generate_module.py publication_authority.py release_leases.py publication_writer.py publication_migration.py publication_export.py release_retention.py build_cache.py disk_guard.py; do
   install -m 0755 "$SOURCE/$file" "$DEST/$file"
+done
+install -d -m 0700 "$DEST/publication-runtime"
+for file in "${publication_runtime[@]}"; do
+  install -m 0600 "$REPO_ROOT/scripts/$file" "$DEST/publication-runtime/$file"
 done
 install -d -m 0700 "$DEST/providers"
 for file in private_lease.py build_candidate.py managed_candidate.py sync_providers.py rpki_guard.py routinator_health.py rpki_disk.py rpki_snapshot.py rpki_lifecycle.py rpki_pipeline.py private_cycle.py private_publication.py private_retention.py staged_publication.py compare_providers.py reconcile_providers.py organization_policy.py fetch_providers.py fetch_bgp.py import_evidence.py; do

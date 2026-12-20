@@ -1,6 +1,10 @@
 # P2.7 — Public publication controller (design and read-only preflight)
 
-Status: proposal, not production activation. Public distribution stays MaxMind-only.
+For the opt-in implementation, recovery and release gates, see
+[coordinated MaxMind publication](publication-writer.md). The design
+and rehearsal results below remain historical context.
+
+Public distribution stays MaxMind-only.
 The private candidate remains under the private root and must not be copied or linked
 into the Nginx tree. Redistribution rights are a separate blocking gate. The audit
 does not authorize promotion, check evidence freshness, parse archive contents, or
