@@ -35,6 +35,7 @@ if [[ "$ROLE" == 'server' ]]; then
   # Only files managed by the installer; never remove generated or private data by default.
   PROGRAM_FILES=(
     'publication_authority.py' 'release_leases.py' 'providers/private_lease.py'
+    'publication_emergency.py' 'publication_maintenance.py'
     'publication_writer.py' 'publication_migration.py' 'publication_export.py'
     'publication-runtime/active_baseline_handoff.py'
     'publication-runtime/integrated_disposition.py'

@@ -7,13 +7,14 @@ All tools in this path keep private providers out of public distribution.
 
 ## Release gates
 
-| Work | Implementation | Remaining evidence |
-| --- | --- | --- |
-| PR72 boundary disposition | Four isolated SIGKILL cases | Original PR72 host bundle and independent review |
-| [Fresh planning](fresh-post-disposition.md) | Recompute remaining operations at a verified epoch | Seven real PR70/PR72 endpoints |
-| [Deployment and migration](publication-migration.md) | Plan, verify, enroll, abort and retire a private copy | Host bootstrap, retirement and prior route preservation |
-| Production writer | Installed dispatcher, MaxMind builder, sealed module, receipt checks, recovery and retention | Host repeat, failure review and separately approved cutover |
-| [Public delivery](publication-export.md) and [client](publication-e2e.md) | Paired projection, TLS acceptance, negative cases and rollback | Real reverse proxy, both live destinations and service health |
+[PR72 and PR73 passed isolated review](roadmap.md) at the recorded revisions.
+This includes four SIGKILL boundaries, seven [fresh plans](fresh-post-disposition.md),
+[migration and retirement](publication-migration.md), a changed module, a
+verified no-op, the [HTTP projection](publication-export.md) and a
+[loopback TLS client](publication-e2e.md). The live route, current external
+inputs and actual clients remain open. Collect [independent observations](publication-readiness.md)
+only during an approved trial. Use a separate [recovery and maintenance
+rehearsal](publication-operations-host.md) before considering scheduled use.
 
 Run the [offline host matrix](p27-host.md) before considering deployment.
 The historical source reports depend on exact converter, Python, config,

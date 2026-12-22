@@ -44,7 +44,8 @@ class InstalledWriterTests(unittest.TestCase):
                               env={'PATH': '/usr/bin:/bin'}, capture_output=True, text=True, timeout=30)
 
     def test_isolated_imports_and_pinned_preflight(self):
-        for name in ('publication_writer.py', 'publication_migration.py'):
+        for name in ('publication_writer.py', 'publication_migration.py',
+                     'publication_emergency.py', 'publication_maintenance.py'):
             cmd = ['/usr/bin/python3', '-I', '-B', str(self.prefix / name), '--help']
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
             self.assertEqual(r.returncode, 0, r.stderr)
@@ -70,6 +71,9 @@ class InstalledWriterTests(unittest.TestCase):
         files = [p.relative_to(self.prefix) for p in (self.prefix / 'publication-runtime').iterdir()]
         self.assertGreater(len(files), 10)
         remove = (ROOT / 'deploy/server.sh').read_text()
+        for name in ('publication_emergency.py', 'publication_maintenance.py'):
+            self.assertIn(f"'{name}'", remove)
+            self.assertEqual((self.prefix / name).read_bytes(), (ROOT / 'server' / name).read_bytes())
         for path in files:
             self.assertIn(f"'{path}'", remove)
             self.assertEqual((self.prefix / path).read_bytes(), (ROOT / 'scripts' / path.name).read_bytes())

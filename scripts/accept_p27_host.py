@@ -147,7 +147,7 @@ def checkout(revision):
             and not git('status', '--porcelain', '--untracked-files=all'), 'Expected clean pinned checkout')
 
 
-def sandbox(work, args):
+def sandbox(work, args, *, entrypoint=__file__):
     return ['systemd-run', '--wait', '--collect', '--pipe', '--service-type=oneshot',
             '--unit=' + work.name + '.service', '--property=PrivateNetwork=yes',
             '--property=PrivateTmp=yes', '--property=PrivateDevices=yes',
@@ -158,7 +158,7 @@ def sandbox(work, args):
             '--property=WorkingDirectory=' + str(work), '--property=UMask=0077',
             '--setenv=TMPDIR=' + str(work / 'tmp'), '--setenv=LC_ALL=C.UTF-8',
             '--setenv=MMU_FORCE_REBUILD=0', '/usr/bin/python3', '-I', '-B', '-u',
-            '-X', 'pycache_prefix=' + str(work / 'tmp'), str(Path(__file__).resolve()),
+            '-X', 'pycache_prefix=' + str(work / 'tmp'), str(Path(entrypoint).resolve()),
             *args, '--worker', str(work)]
 
 
@@ -315,9 +315,9 @@ def worker(args):
                               'current_upstream_verified': False, 'promotion_authorized': False})
 
 
-def run_unit(work, args):
+def run_unit(work, args, *, entrypoint=__file__):
     with (work / 'service.log').open('xb') as log:
-        unit = subprocess.run(sandbox(work, args), stdout=log, stderr=subprocess.STDOUT)
+        unit = subprocess.run(sandbox(work, args, entrypoint=entrypoint), stdout=log, stderr=subprocess.STDOUT)
     if unit.returncode:
         print(f'Isolated acceptance failed (exit {unit.returncode}). '
               f'Inspect {work / "service.log"} and {work / "progress.jsonl"} if present.',

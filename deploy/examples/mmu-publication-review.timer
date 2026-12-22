@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily review of coordinated hot release retention
+
+[Timer]
+OnCalendar=*-*-* 09:15:00 UTC
+AccuracySec=1min
+Persistent=false
+Unit=mmu-publication-review.service
+
+[Install]
+WantedBy=timers.target

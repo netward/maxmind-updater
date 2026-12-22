@@ -19,6 +19,10 @@
 
 `MaxMind Country CSV + ASN CSV` → `server` (04:10) → `geoip.dat` + SHA256 → `Nginx HTTPS / Basic Auth` → `client` (04:40) → `Xray / Hysteria`.
 
+## Дорожная карта и приёмка
+
+[Статус этапов](docs/roadmap.md) · [Изолированное восстановление и обслуживание](docs/publication-operations-host.md) · [Проверка развёртывания](docs/publication-readiness.md) · [Сборка пакета](docs/release-package.md)
+
 ## P2.7. Публикация MaxMind
 
 По умолчанию сохраняется действующий режим. Для раздельной подготовки GeoIP и модуля добавлен [координированный режим](docs/publication-writer.md). Он требует отдельной [миграции](docs/publication-migration.md) и переключения HTTP после проверки. Кандидаты сторонних провайдеров остаются в приватном контуре.
