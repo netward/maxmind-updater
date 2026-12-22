@@ -1,0 +1,17 @@
+[Unit]
+Description=Review retention for the coordinated private hot store
+After=maxmind-updater.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/mmu-publication-review.conf
+ExecStart=/usr/bin/python3 -I -B /opt/maxmind-updater/publication_maintenance.py --destination /var/lib/mmu-publication --export /var/lib/mmu-export --plan-sha256 ${MMU_PUBLICATION_PLAN_SHA256} --max-remove 2
+TimeoutStartSec=30min
+UMask=0077
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+InaccessiblePaths=-/opt/maxmind-updater/.env
+ReadWritePaths=/run/lock/maxmind-updater.lock /var/lib/mmu-publication/coordination/prepare.lock /var/lib/mmu-publication/coordination/publication.lock

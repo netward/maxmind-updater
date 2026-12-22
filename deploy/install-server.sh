@@ -23,7 +23,7 @@ for file in "${publication_runtime[@]}"; do
 done
 
 for file in downloader.py verify.py extract.py generate_asn_groups.py \
-            build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py generate_module.py publication_authority.py release_leases.py publication_writer.py publication_migration.py publication_export.py release_retention.py build_cache.py disk_guard.py config.yaml bin/update-all.sh bin/sync-providers.sh bin/private-cycle.sh .env.example geodb-stage.env.example; do
+            build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py generate_module.py publication_authority.py release_leases.py publication_writer.py publication_emergency.py publication_maintenance.py publication_migration.py publication_export.py release_retention.py build_cache.py disk_guard.py config.yaml bin/update-all.sh bin/sync-providers.sh bin/private-cycle.sh .env.example geodb-stage.env.example; do
   if [[ ! -f "$SOURCE/$file" ]]; then
     echo "Missing source file: $SOURCE/$file" >&2
     exit 1
@@ -84,7 +84,7 @@ fi
 
 echo '[3/5] Installing application files'
 for file in downloader.py verify.py extract.py generate_asn_groups.py \
-            build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py generate_module.py publication_authority.py release_leases.py publication_writer.py publication_migration.py publication_export.py release_retention.py build_cache.py disk_guard.py; do
+            build_geoip_dat.py geobase_release.py maxmind_data.py build_inputs.py generate_module.py publication_authority.py release_leases.py publication_writer.py publication_emergency.py publication_maintenance.py publication_migration.py publication_export.py release_retention.py build_cache.py disk_guard.py; do
   install -m 0755 "$SOURCE/$file" "$DEST/$file"
 done
 install -d -m 0700 "$DEST/publication-runtime"
