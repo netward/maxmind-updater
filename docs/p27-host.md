@@ -38,10 +38,16 @@ run directory. The installed `.env` is inaccessible.
 
 ## What must pass
 
-1. Confirm the selected checkout, Retention III result and journal,
-   fixed PR70 archive and the operator-selected PR72 archive. Match all
+1. Confirm the selected checkout, Retention III result and journal
+   and the operator-selected PR72 archive. Match all
    26 PR72 members to the retained files, including its 598-test log.
-2. Run [fresh planning](fresh-post-disposition.md) twice per endpoint on
+2. Plan [migration](publication-migration.md) before the seven rehearsals.
+   Verify the legacy layout, including the optional installer notice.
+   Reserve at least 10 GiB plus the verified legacy copy size and at
+   least 2 GiB of working headroom. The private config enables the
+   10 GiB floor for subsequent build steps and preserves stricter limits.
+3. Check the pinned PR70 archive and the shared historical source.
+   Run [fresh planning](fresh-post-disposition.md) twice per endpoint on
    read-only historical inputs. Preserve the original config, Python and
    fingerprinted source bytes. Any drift stops the run.
 
@@ -55,13 +61,8 @@ run directory. The installed `.env` is inaccessible.
 | PR72 | admission-scratch | G4 old-old | GeoIP, module |
 | PR72 | torn-receipt | G5 new-old | module |
 
-3. Check available space before [migration](publication-migration.md).
-   Reserve at least 10 GiB plus the verified legacy copy size and at
-   least 2 GiB of working headroom. The private config enables the
-   10 GiB floor for subsequent build steps and preserves stricter limits.
-   Independent writers can still consume disk. A low-space result is a
-   stop condition.
-4. Enroll a fresh private destination. Run the coordinated writer from
+4. Recheck capacity and the original plan pin before staging any copies.
+   Enroll a fresh private destination. Run the coordinated writer from
    current local CSVs plus the frozen external files bound by PR70.
    Require a fresh DAT build equal to the selected live DAT, followed
    by a cache hit with unchanged epoch and [export](publication-export.md).
@@ -80,7 +81,10 @@ retirement record, final verdict, progress log and `SHA256SUMS`. Keep
 `service.log` local for diagnosis. Avoid submitting the entire run
 directory, which contains licensed input and output data.
 
-Preserve a failed attempt for review. Each invocation uses a new directory.
+On failure the controller returns a nonzero status and prints the log
+locations. The last progress entry identifies the stage that started.
+Inspect the final exception in `service.log` locally. Preserve a failed
+attempt for review. Each invocation uses a new directory.
 A pass establishes isolated behavior with real local inputs and a
 temporary TLS server. It confers no Candidate promotion, upstream
 freshness, production cutover, deployed-origin validation, real service

@@ -51,6 +51,20 @@ observations are validated but never reused across copies with new inodes.
 The new store starts fresh retention grace periods. Existing client requests
 for old releases need a separate HTTP transition window on the old route.
 
+### Legacy installer notice
+
+The [historical installer](https://github.com/netward/maxmind-updater/blob/2179fceb4373f46bafb07d2273bfd4d7f6fa2fee/install.sh#L129-L146)
+created a 193-byte `README.txt` at the default path. Migration accepts
+that exact notice only in the legacy root. It must be an owned regular
+file with one link, no group or world write access and SHA-256
+`2415f9727d508c236a5b3824cf3e4f79049e0d74142565062c92f2e0b45945ca`.
+Leave it in place. The optional `source_only` entry binds its presence
+and digest to the plan. Its bytes remain outside the copy budget, enrolled
+tree, baseline store and HTTP export. Installations without this file
+keep their existing plan format. A different notice, an unsafe file or
+an unexpected entry stops the migration. Inspect the reported name before
+retrying. Never delete an unknown file or pending journal to pass this check.
+
 ## Approved bootstrap
 
 Enter the reviewed 64-character `plan_sha256` separately. Preserve it in

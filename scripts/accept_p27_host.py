@@ -199,21 +199,20 @@ def planning(config, args, work, progress):
     return trusted_inputs
 
 
-def matrix(config, work, inputs, progress):
+def matrix(config, work, args, progress):
     import accept_publication_e2e as client
     import publication_migration as migration
     import publication_writer as writer
     import rehearse_integrated_preparation as prep
     from build_cache import csv_inputs, enabled, output_snapshot
 
-    sources = Path(inputs['module_sources'])
-    require(prep.check_sources(sources) == inputs['module_source_hashes'], 'Frozen input mismatch')
     require(Path(config['paths']['output_geoip_path']) == BASE / 'geobase/geoip.dat'
             and Path(config['paths']['base_dir']) == BASE and enabled(config)
             and config.get('module', {}).get('enabled') is True,
             'Expected cache-enabled MaxMind source and enabled module')
     selected = csv_inputs(BASE, config)
-    config = guarded(config)
+    historical = config
+    config = guarded(historical)
     destination, export = work / 'enrollment', work / 'export'
     progress('Migration plan')
     draft = migration.plan(config, destination)
@@ -222,6 +221,13 @@ def matrix(config, work, inputs, progress):
     # snapshots, staging, converter outputs, export and client transactions.
     budget = max(2048 * MIB, 8 * sum(p.stat().st_size for p in selected.values())
                  + 12 * (BASE / 'geobase/geoip.dat').stat().st_size)
+    guard(work, draft['copy_bytes'] + budget)
+    # Fail on legacy layout or capacity before the long read-only rehearsals.
+    # Those fingerprints bind the original config, including its disk policy.
+    inputs = planning(historical, args, work, progress)
+    sources = Path(inputs['module_sources'])
+    require(prep.check_sources(sources) == inputs['module_source_hashes'], 'Frozen input mismatch')
+    # Keep the original plan pin. apply revalidates it before creating staging.
     guard(work, draft['copy_bytes'] + budget)
     progress('Enroll private output')
     receipt = migration.apply(config, destination, pin)
@@ -299,8 +305,7 @@ def worker(args):
             require(sha(read(RETENTION / 'result.json')) == RESULT and
                     sha(read(RETENTION / 'deletion.jsonl')) == JOURNAL, 'Retention III mismatch')
             config = yaml.safe_load(read(BASE / 'config.yaml'))
-            inputs = planning(config, args, work, progress)
-            details = matrix(config, work, inputs, progress)
+            details = matrix(config, work, args, progress)
         progress('Complete')
     save(work, 'result.json', {**details, 'scope': 'isolated-p27-acceptance', 'status': 'PASS',
                               'revision': args.revision, 'invocation_id': os.environ['INVOCATION_ID'],
@@ -308,6 +313,16 @@ def worker(args):
                               'retention_result_sha256': RESULT, 'retention_journal_sha256': JOURNAL,
                               'plans': 7, 'legacy_unchanged': True, 'production_activated': False,
                               'current_upstream_verified': False, 'promotion_authorized': False})
+
+
+def run_unit(work, args):
+    with (work / 'service.log').open('xb') as log:
+        unit = subprocess.run(sandbox(work, args), stdout=log, stderr=subprocess.STDOUT)
+    if unit.returncode:
+        print(f'Isolated acceptance failed (exit {unit.returncode}). '
+              f'Inspect {work / "service.log"} and {work / "progress.jsonl"} if present.',
+              file=sys.stderr)
+        raise SystemExit(unit.returncode if unit.returncode > 0 else 1)
 
 
 def main():
@@ -330,8 +345,7 @@ def main():
     work = Path(tempfile.mkdtemp(prefix='mmu-p27-acceptance-', dir=HOME))
     (work / 'tmp').mkdir()
     print('Private run:', work, flush=True)
-    with (work / 'service.log').open('xb') as log:
-        subprocess.run(sandbox(work, sys.argv[1:]), stdout=log, stderr=subprocess.STDOUT, check=True)
+    run_unit(work, sys.argv[1:])
     checkout(args.revision)
     result = json.loads(read(work / 'result.json'))
     require(result['status'] == 'PASS' and result['revision'] == args.revision

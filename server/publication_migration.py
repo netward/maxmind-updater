@@ -35,6 +35,10 @@ APPROVAL = "migration-plan.json"
 RETIRED = "retired.json"
 BACKUP = "geoip.dat.bak"
 PIN = "baseline-pin.json"
+# install.sh at 2179fce wrote this notice for /opt/maxmind-updater/geobase.
+# It belongs to the old installation and must never enter a new publication.
+LEGACY_NOTICE = "README.txt"
+LEGACY_NOTICE_SHA256 = "2415f9727d508c236a5b3824cf3e4f79049e0d74142565062c92f2e0b45945ca"
 
 
 def plan_sha256(plan):
@@ -94,6 +98,20 @@ def runtime_config(config, destination):
     return local
 
 
+def _legacy_notice(path):
+    before = _file(path)
+    if before.st_size != 193:
+        raise ValueError("Unexpected legacy README.txt size")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        if not os.path.samestat(before, os.fstat(fd)):
+            raise ValueError("Legacy README.txt replaced")
+        digest = hashlib.sha256(stream.read(before.st_size + 1)).hexdigest()
+        if digest != LEGACY_NOTICE_SHA256 or not os.path.samestat(before, _file(path)):
+            raise ValueError("Unexpected legacy README.txt content or identity")
+    return digest
+
+
 def _snapshot(config, *, enrolled=False):
     root = Path(config["paths"]["output_geoip_path"]).parent
     _directory(root, private=enrolled)
@@ -104,8 +122,13 @@ def _snapshot(config, *, enrolled=False):
                "releases", "module-releases", retention.STATE_NAME}
     if enrolled:
         allowed.add(authority.MARKER)
-    if any(p.name not in allowed for p in root.iterdir()):
-        raise ValueError("Unrecognized publication entry or incomplete transaction")
+    extra = set(os.listdir(root)) - allowed
+    source_only = {}
+    if not enrolled and LEGACY_NOTICE in extra:
+        source_only[LEGACY_NOTICE] = _legacy_notice(root / LEGACY_NOTICE)
+        extra.remove(LEGACY_NOTICE)
+    if extra:
+        raise ValueError(f"Unrecognized publication entry or incomplete transaction: {min(extra)!a}")
     if retention.present(root / retention.STATE_NAME):
         _file(root / retention.STATE_NAME)
         retention.read_state(root / retention.STATE_NAME)
@@ -133,12 +156,12 @@ def _snapshot(config, *, enrolled=False):
     manifest = retention.read_json(geo / "manifest.json")
     if manifest.get("tags") != sorted(checked["dat_groups"]) or manifest.get("groups") != checked["counts"]:
         raise ValueError("Active DAT and immutable report disagree")
-    return files
+    return files, source_only
 
 
 def _proposal(config, destination):
     root, dest, _ = _layout(config, destination)
-    files = _snapshot(config)
+    files, source_only = _snapshot(config)
     digest = files["geoip.dat"]
     pin_files = {name: files[f"releases/{digest}/{name}"]
                  for name in retention.release_files(retention.STORES[0])}
@@ -146,6 +169,8 @@ def _proposal(config, destination):
         "schema_version": 1, "mode": "maxmind", "promotion_authorized": False,
         "source": str(root), "source_id": _identity(root.stat()), "destination": str(dest),
         "parent_id": _identity(dest.parent.stat()), "config_sha256": _config_hash(config),
+        # Preserve the exact existing plan format for installations without a notice.
+        **({"source_only": source_only} if source_only else {}),
         "files": files, "pin": {"schema_version": 1, "sha256": digest, "files": pin_files},
         "copy_bytes": sum((root / name).stat().st_size for name in files)
                       + sum((root / "releases" / digest / name).stat().st_size for name in pin_files),
@@ -254,7 +279,7 @@ def _check_bootstrap(config, base, approved):
             or retention.present(root / retention.STATE_NAME)):
         raise ValueError("Unrecognized entry in bootstrap tree")
     _file(store / PIN, private=True)
-    if (_snapshot(runtime_config(config, base), enrolled=True) != approved["files"]
+    if (_snapshot(runtime_config(config, base), enrolled=True) != (approved["files"], {})
             or retention.protected_baseline(root) != approved["pin"]["sha256"]
             or _generation(base / "coordination") != 1):
         raise ValueError("Initial publication does not match approved bytes")
@@ -362,7 +387,7 @@ def rollback(config, destination, expected_sha256):
                 or any(retention.present(dest / name) for name in stages)):
             raise ValueError("Legacy source changed or unresolved publication intent")
         root = dest / "geobase"
-        current = _snapshot(runtime_config(config, dest), enrolled=True)
+        current, _ = _snapshot(runtime_config(config, dest), enrolled=True)
         if retention.protected_baseline(root) != current["geoip.dat"]:
             raise ValueError("Cannot retire a mismatched pin")
         release_leases.load(root)

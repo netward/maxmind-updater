@@ -21,6 +21,14 @@ from release_retention import protected_baseline
 from split_publication_locks import SplitLocks
 
 
+# install.sh at 2179fce, with the original default GEOBASE_DIR.
+INSTALLER_README = (
+    b"This directory is used by maxmind-updater for storing distributable GeoIP files.\n\n"
+    b"Expected files after update:\n- geoip.dat\n- geoip.dat.sha256\n- version.json\n\n"
+    b"Path:\n/opt/maxmind-updater/geobase\n"
+)
+
+
 class PublicationMigrationTests(unittest.TestCase):
     def setUp(self):
         self.f = fixtures.DurableJournalTests()
@@ -41,6 +49,85 @@ class PublicationMigrationTests(unittest.TestCase):
 
     def verify(self):
         return migration.verify(self.config, self.dst, expected_sha256=self.digest)
+
+    def test_installer_readme_is_pinned_only_in_source(self):
+        self.assertNotIn("source_only", self.p)
+        path = self.source / "README.txt"
+        path.write_bytes(INSTALLER_README)
+        path.chmod(0o644)
+        before = path.stat()
+        plan = migration.plan(self.config, self.dst)
+        self.assertEqual(plan["source_only"], {"README.txt": migration.sha256(path)})
+        self.assertEqual(plan["files"], self.p["files"])
+        self.assertEqual(plan["copy_bytes"], self.p["copy_bytes"])
+        with self.assertRaisesRegex(ValueError, "plan changed"):
+            self.enroll()
+        self.digest = migration.plan_sha256(plan)
+        self.assertEqual(self.enroll(), self.verify())
+        self.assertFalse((self.live / path.name).exists())
+        migration.rollback(self.config, self.dst, self.digest)
+        self.assertEqual(path.read_bytes(), INSTALLER_README)
+        self.assertTrue(os.path.samestat(before, path.stat()))
+        self.assertEqual(before.st_ctime_ns, path.stat().st_ctime_ns)
+
+    def test_reject_lookalike_readme_and_unsafe_objects(self):
+        path = self.source / "README.txt"
+        other = self.f.base / "other.txt"
+        other.write_bytes(INSTALLER_README)
+        for data in (b"", INSTALLER_README + b"\n", b"!" + INSTALLER_README[1:]):
+            with self.subTest(length=len(data)):
+                path.write_bytes(data)
+                with self.assertRaisesRegex(ValueError, "README"):
+                    migration.plan(self.config, self.dst)
+                path.unlink()
+        path.write_bytes(INSTALLER_README)
+        path.chmod(0o666)
+        with self.assertRaises(ValueError):
+            migration.plan(self.config, self.dst)
+        path.unlink()
+        for create in (lambda: path.symlink_to(other), lambda: os.link(other, path),
+                       lambda: os.mkfifo(path), path.mkdir):
+            create()
+            with self.assertRaises(ValueError):
+                migration.plan(self.config, self.dst)
+            if path.is_dir():
+                path.rmdir()
+            else:
+                path.unlink()
+        self.assertFalse(self.dst.exists())
+
+    def test_readme_removed_during_copy_blocks_commit(self):
+        path = self.source / "README.txt"
+        path.write_bytes(INSTALLER_README)
+        pin = migration.plan_sha256(migration.plan(self.config, self.dst))
+
+        def drop(point):
+            if point == "before-commit":
+                path.unlink()
+
+        with self.assertRaisesRegex(ValueError, "changed before commit"):
+            migration.apply(self.config, self.dst, pin, checkpoint=drop)
+        self.assertFalse(self.dst.exists())
+
+    def test_readme_remains_forbidden_in_enrolled_tree(self):
+        self.enroll()
+        (self.live / "README.txt").write_bytes(INSTALLER_README)
+        with self.assertRaisesRegex(ValueError, "Unrecognized.*README"):
+            migration.rollback(self.config, self.dst, self.digest)
+        self.assertFalse((self.coord / migration.RETIRED).exists())
+
+    def test_legacy_readme_never_masks_unknown_files_or_pending_transactions(self):
+        (self.source / "README.txt").write_bytes(INSTALLER_README)
+        for name in (".publication-txn", ".module-intent.json", "README.txt.bak", "bad\nname"):
+            path = self.source / name
+            path.write_bytes(b"untouched")
+            with self.assertRaises(ValueError) as error:
+                migration.plan(self.config, self.dst)
+            self.assertIn(ascii(name), str(error.exception))
+            self.assertNotIn("\n", str(error.exception))
+            self.assertEqual(path.read_bytes(), b"untouched")
+            path.unlink()
+        self.assertFalse(self.dst.exists())
 
     def test_read_only_plan_and_fenced_enrollment(self):
         self.assertFalse(self.dst.exists())
