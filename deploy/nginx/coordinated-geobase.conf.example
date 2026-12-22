@@ -1,0 +1,30 @@
+# Explicit cutover only. Change host, certificate, password and export paths.
+# Use an account and TLS certificate separate from other virtual hosts.
+server {
+    listen 443 ssl;
+    server_name geodata.example.com;
+    ssl_certificate /etc/letsencrypt/live/geodata.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/geodata.example.com/privkey.pem;
+    auth_basic "MaxMind GeoIP Distribution";
+    auth_basic_user_file /etc/nginx/mmu.htpasswd;
+    autoindex off;
+    open_file_cache off;
+
+    # The publisher owns both the single relative symlink and its target.
+    # A pointer change between separate requests is possible. Use manifests.
+    location ~ "^/(latest\.json|module-latest\.json|version\.json|geoip\.dat(\.sha256)?|module\.txt(\.sha256)?)$" {
+        root /var/lib/mmu-export/current;
+        disable_symlinks if_not_owner;
+        limit_except GET { deny all; }
+        add_header Cache-Control "private, no-store" always;
+    }
+
+    # Digest-addressed files stay available across a change of current.
+    location ~ "^/(releases/[a-f0-9]{64}/geoip\.dat|module-releases/[a-f0-9]{64}/module\.txt)(\.sha256)?$" {
+        root /var/lib/mmu-export;
+        disable_symlinks on;
+        limit_except GET { deny all; }
+        add_header Cache-Control "private, max-age=31536000, immutable";
+    }
+    location / { return 404; }
+}

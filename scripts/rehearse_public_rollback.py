@@ -12,7 +12,8 @@ import sys
 import tempfile
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+if Path(__file__).resolve().parent.name == "scripts":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 from build_cache import output_snapshot
 from disk_guard import require_space, MIB
 from geobase_release import _atomic_copy, _atomic_write, _json_bytes, sha256, validate_build

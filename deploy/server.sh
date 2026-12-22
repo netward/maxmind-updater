@@ -34,6 +34,23 @@ if [[ "$ROLE" == 'server' ]]; then
   INSTALLER='install-server.sh'
   # Only files managed by the installer; never remove generated or private data by default.
   PROGRAM_FILES=(
+    'publication_authority.py' 'release_leases.py' 'providers/private_lease.py'
+    'publication_writer.py' 'publication_migration.py' 'publication_export.py'
+    'publication-runtime/active_baseline_handoff.py'
+    'publication-runtime/integrated_disposition.py'
+    'publication-runtime/integrated_writer.py'
+    'publication-runtime/isolated_publication_lifecycle.py'
+    'publication-runtime/module_transaction.py'
+    'publication-runtime/prepared_release.py'
+    'publication-runtime/rehearse_baseline_store.py'
+    'publication-runtime/rehearse_concurrent_build.py'
+    'publication-runtime/rehearse_integrated_preparation.py'
+    'publication-runtime/rehearse_pin_rotation.py'
+    'publication-runtime/rehearse_public_crash.py'
+    'publication-runtime/rehearse_public_rollback.py'
+    'publication-runtime/rehearse_publication_mode.py'
+    'publication-runtime/rehearse_rotation_crash.py'
+    'publication-runtime/split_publication_locks.py'
     'bin/update-all.sh' 'bin/sync-providers.sh' 'bin/private-cycle.sh' 'downloader.py' 'verify.py' 'extract.py'
     'generate_asn_groups.py' 'build_geoip_dat.py' 'geobase_release.py' 'maxmind_data.py' 'build_inputs.py' 'generate_module.py' 'release_retention.py' 'build_cache.py' 'disk_guard.py' '.env.example' 'geodb-stage.env.example'
     'providers/build_candidate.py' 'providers/managed_candidate.py' 'providers/sync_providers.py' 'providers/rpki_guard.py' 'providers/routinator_health.py' 'providers/rpki_disk.py' 'providers/rpki_snapshot.py' 'providers/rpki_lifecycle.py' 'providers/rpki_pipeline.py' 'providers/private_cycle.py' 'providers/private_publication.py' 'providers/private_retention.py' 'providers/staged_publication.py'
@@ -81,7 +98,7 @@ remove_role() {
     rm -f -- "$DEST/$file"
   done
   if [[ "$ROLE" == 'server' ]]; then
-    rmdir -- "$DEST/bin" 2>/dev/null || true
+    rmdir -- "$DEST/bin" "$DEST/publication-runtime" 2>/dev/null || true
   fi
 
   if [[ "${MMU_PURGE:-0}" == '1' ]]; then
